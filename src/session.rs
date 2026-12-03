@@ -13,7 +13,10 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+pub use crate::acp::{InteractiveAgy, Permission};
+
 use crate::{
+    acp,
     agy::Agy,
     codex::Codex,
     events::{AgentEvent, FailureKind},
@@ -30,6 +33,7 @@ const TERMINAL_RESERVE: usize = 5 * 1024 * 1024;
 pub enum Runner {
     Codex(Codex),
     Agy(Agy),
+    InteractiveAgy(InteractiveAgy),
 }
 
 impl Runner {
@@ -37,6 +41,7 @@ impl Runner {
         let (cwd, model) = match self {
             Self::Codex(runner) => (&mut runner.cwd, &runner.model),
             Self::Agy(runner) => (&mut runner.cwd, &runner.model),
+            Self::InteractiveAgy(agy) => (&mut agy.runner.cwd, &agy.runner.model),
         };
         ensure!(
             model.as_ref().is_none_or(|model| !model.trim().is_empty()),
@@ -50,6 +55,7 @@ impl Runner {
         match self {
             Self::Codex(runner) => &runner.cwd,
             Self::Agy(runner) => &runner.cwd,
+            Self::InteractiveAgy(agy) => &agy.runner.cwd,
         }
     }
 
@@ -58,11 +64,15 @@ impl Runner {
         prompt: &str,
         resume: Option<&str>,
         cancel: &mut watch::Receiver<bool>,
-        emit: impl FnMut(AgentEvent) -> Result<()>,
+        pending: &watch::Sender<Option<Permission>>,
+        emit: impl FnMut(AgentEvent) -> Result<()> + Send,
     ) -> Result<TurnResult> {
         match self {
             Self::Codex(runner) => runner.turn(prompt, resume, cancel, emit).await,
             Self::Agy(runner) => runner.turn(prompt, resume, cancel, emit).await,
+            Self::InteractiveAgy(runner) => {
+                acp::turn(runner, prompt, resume, cancel, pending, emit).await
+            }
         }
     }
 }
@@ -137,6 +147,7 @@ pub struct Session {
     commands: mpsc::Sender<Command>,
     close: watch::Sender<bool>,
     state: watch::Receiver<Snapshot>,
+    permission: watch::Receiver<Option<Permission>>,
 }
 
 impl Session {
@@ -164,6 +175,15 @@ impl Session {
     /// Coalesce updates for a polling view while keeping the complete history.
     pub fn take_update(&mut self) -> bool {
         self.state.borrow_and_update().has_changed()
+            | self.permission.borrow_and_update().has_changed()
+    }
+
+    pub fn permission(&self) -> Option<Permission> {
+        self.permission
+            .borrow()
+            .as_ref()
+            .filter(|request| request.is_pending())
+            .cloned()
     }
 
     pub async fn changed(&mut self) -> Result<(), CommandError> {
@@ -219,6 +239,9 @@ impl Sessions {
             Runner::Agy(runner) => Provider::Agy {
                 model: runner.model.clone(),
             },
+            Runner::InteractiveAgy(agy) => Provider::Agy {
+                model: agy.runner.model.clone(),
+            },
         };
         let alias = alias.trim();
         let alias = if alias.is_empty() {
@@ -239,6 +262,7 @@ impl Sessions {
             history: Vec::new(),
             bytes: 0,
         });
+        let (pending, permission) = watch::channel(None);
         let session = Session {
             id: format!("session-{}", self.entries.len() + 1),
             alias,
@@ -247,8 +271,15 @@ impl Sessions {
             commands,
             close,
             state,
+            permission,
         };
-        let task = runtime.spawn(control(runner, inbox, close_rx, ControllerState(state_tx)));
+        let task = runtime.spawn(control(
+            runner,
+            inbox,
+            close_rx,
+            ControllerState(state_tx),
+            pending,
+        ));
         self.entries.push((session.clone(), task));
         Ok(session)
     }
@@ -351,6 +382,7 @@ async fn control(
     mut inbox: mpsc::Receiver<Command>,
     mut closing: watch::Receiver<bool>,
     controller: ControllerState,
+    pending: watch::Sender<Option<Permission>>,
 ) {
     let state = &controller.0;
     loop {
@@ -400,9 +432,13 @@ async fn control(
 
         let (cancel, mut cancel_rx) = watch::channel(false);
         let mut turn_bytes = 0;
-        let turn = runner.turn(&prompt, expected_id.as_deref(), &mut cancel_rx, |event| {
-            record(state, &mut turn_bytes, event)
-        });
+        let turn = runner.turn(
+            &prompt,
+            expected_id.as_deref(),
+            &mut cancel_rx,
+            &pending,
+            |event| record(state, &mut turn_bytes, event),
+        );
         tokio::pin!(turn);
         let mut close_requested = false;
         loop {
@@ -452,6 +488,8 @@ fn record(
         | AgentEvent::MessageCompleted { message_id, text } => {
             (message_id.len() + text.len(), None)
         }
+        AgentEvent::Activity { id, label, .. } => (id.len() + label.len(), None),
+        AgentEvent::ModelReported { label } => (label.len(), None),
         AgentEvent::SessionInitialized {
             provider_session_id,
         } => (provider_session_id.len(), None),

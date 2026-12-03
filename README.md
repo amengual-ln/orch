@@ -9,7 +9,7 @@ Orquestador de agentes de código locales, orientado a una TUI manejada desde el
 - Linux.
 - Rust y Cargo **1.100 o posterior**, edición 2024. La versión mínima verificada es 1.100.0; `Cargo.lock` fija las dependencias del binario.
 - Python 3 para las pruebas offline de procesos, usando solo su biblioteca estándar.
-- Para los smoke tests reales: Codex o agy instalado, autenticación válida, acceso al servicio y directorio de estado local escribible. Se verificó con `codex-cli 0.172.0` y `agy 1.5.17`.
+- Para la TUI de agy, necesitás un CLI autenticado que admita `agy acp` y `--gemini-dir`. Se verificó con `agy 1.5.22`. Para los smoke tests headless se verificó `codex-cli 0.172.0` y `agy 1.5.17`.
 
 Con rustup podés instalar la misma versión que usa CI y sus componentes de desarrollo:
 
@@ -41,9 +41,11 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
 
-El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. Orch consulta el modelo predeterminado de agy cuando el proveedor termina el primer turno con ID de conversación.
+El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. En agy, Orch muestra el modelo informado por ACP durante el turno.
 
-agy ejecuta cada turno en modo estricto y rechaza las herramientas que requieren confirmación. Para probar una conversación en un repositorio, podés enviar «Respondé solo holi, sin usar herramientas ni leer archivos». [Permisos de agy en modo headless](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode)
+En agy, las respuestas aparecen a medida que llegan y el historial muestra qué herramienta está en curso, cuál terminó y cuál falló. Cuando agy pide permiso, **Ctrl+y** permite esa acción una vez, **Ctrl+d** la deniega y **Esc** cancela el turno. **PgUp** y **PgDn** permiten recorrer solicitudes largas. Podés cambiar de sesión mientras una solicitud espera respuesta.
+
+Orch ejecuta `agy acp --sandbox` con una copia privada y temporal de los ajustes del proveedor por sesión. Conserva las reglas de consulta y denegación, aplica permisos estrictos y quita las autorizaciones automáticas del perfil temporal. Para las lecturas nativas, valida las rutas informadas por agy después de resolver los enlaces simbólicos y deniega las que quedan fuera del cwd de la sesión. Esa comprobación ocurre al solicitar permiso. Las operaciones que realiza un comando aprobado se rigen por el sandbox de terminal de agy. [Protocolo ACP](https://antigravity.google/docs/cli/acp)
 
 El historial vive en memoria durante la ejecución. Los logs operativos van a `.orch/orch.log` desde el cwd de arranque. La CLI de smoke tests sigue disponible con `--smoke-test`.
 
@@ -118,7 +120,7 @@ El timeout es por turno, 120 segundos por defecto, y admite valores entre 1 y 86
 
 stdout contiene JSONL normalizado: cada evento tiene `session_id`, `turn_id` y `event`. Los eventos implementados son `turn_started`, `session_initialized`, `text_delta`, `message_completed`, `turn_completed`, `turn_failed` y `turn_cancelled`.
 
-Los mensajes completos son contenido de conversación; `turn_completed.final_text` consolida el resultado y no es otro mensaje para agregar al historial. agy emite `text_delta` con el índice del paso como `message_id`, incluido el fragmento que llega con `DONE`. Si el resultado trae texto y el turno carece de deltas, orch emite un `message_completed`. En ambos casos `final_text` contiene el `result.response` consolidado. Los deltas tienen un límite acumulado de 4 MiB.
+Los mensajes completos son contenido de conversación; `turn_completed.final_text` consolida el resultado y no es otro mensaje para agregar al historial. El runner headless de agy emite `text_delta` con el índice del paso como `message_id`, incluido el fragmento que llega con `DONE`. Si el resultado trae texto y el turno carece de deltas, orch emite un `message_completed`. En ambos casos `final_text` contiene el `result.response` consolidado. Los deltas tienen un límite acumulado de 4 MiB. En la TUI, ACP normaliza los fragmentos de respuesta y la actividad de herramientas. El proceso se inicia por turno y reanuda la conversación identificada por ACP.
 
 El runner confirma fin de protocolo, identidad de la conversación y exit code 0 antes de emitir `turn_completed`. Emite un único resultado terminal por turno aceptado. La CLI además verifica las respuestas del smoke test: un turno del proveedor puede completarse correctamente pero fallar la comprobación de `OK` o del marcador, en cuyo caso la CLI sale con error.
 

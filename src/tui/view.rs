@@ -10,7 +10,7 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use orch::{
-    events::AgentEvent,
+    events::{ActivityStatus, AgentEvent},
     session::{Provider, Status, Turn},
 };
 
@@ -24,6 +24,9 @@ pub(super) const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴',
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
     if area.width < 12 || area.height < 6 {
+        if let Some(view) = app.views.get_mut(app.selected) {
+            view.shown_permission = None;
+        }
         frame.render_widget(Paragraph::new("Terminal pequeña"), area);
         return;
     }
@@ -43,9 +46,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         .iter()
         .map(|view| {
             let status = view.session.inspect(|s| s.status);
+            let icon = if view.session.permission().is_some() {
+                "?"
+            } else {
+                indicator(status)
+            };
             ListItem::new(format!(
                 "{} {}",
-                indicator(status),
+                icon,
                 sidebar_alias(
                     view.session.alias(),
                     sessions.width.saturating_sub(6).into()
@@ -109,7 +117,55 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     );
     if let Some(create) = &app.create {
         draw_create(frame, area, create);
+    } else if let Some(view) = app.views.get_mut(app.selected) {
+        draw_permission(frame, area, view);
     }
+}
+
+fn draw_permission(frame: &mut Frame, area: Rect, view: &mut Conversation) {
+    let permission = view.session.permission();
+    if view
+        .shown_permission
+        .as_ref()
+        .zip(permission.as_ref())
+        .is_none_or(|(shown, pending)| !shown.same_request(pending))
+    {
+        view.permission_scroll = 0;
+    }
+    view.shown_permission = permission;
+    let Some(request) = &view.shown_permission else {
+        return;
+    };
+    let width = area.width.min(84);
+    let description = wrap(
+        &request.description,
+        usize::from(width.saturating_sub(2).max(1)),
+    );
+    let hint = wrap(
+        "Ctrl+y permitir · Ctrl+d denegar · PgUp/PgDn",
+        usize::from(width - 2),
+    );
+    let height = (description.len() + hint.len() + 2).min(usize::from(area.height)) as u16;
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let block = Block::bordered().title(" Permiso de agy ");
+    let inside = block.inner(modal);
+    frame.render_widget(Clear, modal);
+    frame.render_widget(block, modal);
+    let rows = usize::from(inside.height).saturating_sub(hint.len());
+    let offset = usize::from(view.permission_scroll).min(description.len().saturating_sub(rows));
+    let mut text: Vec<_> = description
+        .into_iter()
+        .skip(offset)
+        .take(rows)
+        .map(Line::from)
+        .collect();
+    text.extend(hint.into_iter().map(|line| Line::styled(line, ACCENT)));
+    frame.render_widget(Paragraph::new(text), inside);
 }
 
 fn sidebar_alias(alias: &str, width: usize) -> String {
@@ -285,21 +341,31 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
             style,
         )
     }));
-    let mut messages = Vec::<String>::new();
+    let mut messages = Vec::<(String, Option<ActivityStatus>)>::new();
     let mut indices = HashMap::new();
     for event in &turn.events {
         match event {
             AgentEvent::TextDelta { message_id, text }
             | AgentEvent::MessageCompleted { message_id, text } => {
-                let index = *indices.entry(message_id).or_insert_with(|| {
-                    messages.push(String::new());
+                let index = *indices.entry((false, message_id)).or_insert_with(|| {
+                    messages.push((String::new(), None));
                     messages.len() - 1
                 });
-                let message = &mut messages[index];
+                let message = &mut messages[index].0;
                 if matches!(event, AgentEvent::MessageCompleted { .. }) {
                     message.clear();
                 }
                 message.push_str(text);
+            }
+            AgentEvent::Activity { id, label, status } => {
+                let index = *indices.entry((true, id)).or_insert_with(|| {
+                    messages.push(("Herramienta".to_owned(), None));
+                    messages.len() - 1
+                });
+                if !label.is_empty() {
+                    messages[index].0.clone_from(label);
+                }
+                messages[index].1 = Some(*status);
             }
             _ => {}
         }
@@ -317,11 +383,26 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     {
         lines.push(Line::default());
     }
-    for message in &messages {
+    let has_text = messages.iter().any(|(_, status)| status.is_none());
+    for (message, status) in &messages {
+        let (text, style) = match status {
+            Some(ActivityStatus::Running) => (
+                format!("› {message} · En curso"),
+                Style::default().fg(ACCENT),
+            ),
+            Some(ActivityStatus::Completed) => {
+                (format!("✓ {message}"), Style::default().fg(ACCENT))
+            }
+            Some(ActivityStatus::Failed) => (
+                format!("! {message} · Falló"),
+                Style::default().fg(Color::Yellow),
+            ),
+            None => (message.trim_end_matches('\n').to_owned(), Style::default()),
+        };
         lines.extend(
-            wrap(message.trim_end_matches('\n'), width)
+            wrap(&text, width)
                 .into_iter()
-                .map(Line::from),
+                .map(|line| Line::styled(line, style)),
         );
     }
     match terminal {
@@ -335,9 +416,7 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
         Some(AgentEvent::TurnCancelled) => {
             lines.push(Line::styled("Turno cancelado", Color::Yellow))
         }
-        Some(AgentEvent::TurnCompleted { final_text })
-            if messages.is_empty() && !final_text.is_empty() =>
-        {
+        Some(AgentEvent::TurnCompleted { final_text }) if !has_text && !final_text.is_empty() => {
             lines.extend(
                 wrap(final_text.trim_end_matches('\n'), width)
                     .into_iter()

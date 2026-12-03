@@ -9,7 +9,7 @@ use nix::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
+    process::{ChildStdin, ChildStdout, Command},
     sync::watch,
     time::{sleep, timeout},
 };
@@ -125,8 +125,48 @@ pub async fn run(
     cancel: &mut watch::Receiver<bool>,
     mut on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<Output> {
+    supervise(command, duration, cancel, false, async |stdout, _| {
+        let mut lines = Lines::default();
+        let mut buffer = [0; 8192];
+        loop {
+            let n = stdout.read(&mut buffer).await?;
+            if n == 0 {
+                return lines.end(&mut on_line);
+            }
+            lines.feed(&buffer[..n], &mut on_line)?;
+        }
+    })
+    .await
+}
+
+pub(crate) async fn interact(
+    command: &mut Command,
+    duration: Duration,
+    cancel: &mut watch::Receiver<bool>,
+    drive: impl AsyncFnOnce(&mut ChildStdout, ChildStdin) -> Result<()> + Send,
+) -> Result<Output> {
+    supervise(command, duration, cancel, true, async |stdout, stdin| {
+        drive(stdout, stdin.context("missing stdin pipe")?).await?;
+        drain(stdout).await;
+        Ok(())
+    })
+    .await
+}
+
+async fn supervise(
+    command: &mut Command,
+    duration: Duration,
+    cancel: &mut watch::Receiver<bool>,
+    interactive: bool,
+    drive: impl AsyncFnOnce(&mut ChildStdout, Option<ChildStdin>) -> Result<()>,
+) -> Result<Output> {
+    use std::process::Stdio;
     command
-        .stdin(std::process::Stdio::null())
+        .stdin(if interactive {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .process_group(0)
@@ -136,40 +176,36 @@ pub async fn run(
     let mut group = Group(Some(Pid::from_raw(i32::try_from(pid)?)));
     let mut stdout = child.stdout.take().context("missing stdout pipe")?;
     let mut stderr = child.stderr.take().context("missing stderr pipe")?;
-    let mut out_buf = [0; 8192];
     let mut err_buf = [0; 8192];
-    let mut lines = Lines::default();
     let mut diagnostic = Vec::new();
     let (mut out_eof, mut err_eof) = (false, false);
     let mut status = None;
     let deadline = sleep(duration);
     tokio::pin!(deadline);
-    let stop = loop {
-        if status.is_some() && out_eof && err_eof {
-            break Stop::Exited;
-        }
-        tokio::select! {
-            _ = cancelled(cancel) => break Stop::Cancelled,
-            _ = &mut deadline => break Stop::Timeout,
-            read = stdout.read(&mut out_buf), if !out_eof => match read {
-                Ok(0) => {
-                    out_eof = true;
-                    if let Err(e) = lines.end(&mut on_line) { break Stop::Io(e.to_string()); }
-                }
-                Ok(n) => if let Err(e) = lines.feed(&out_buf[..n], &mut on_line) {
-                    break Stop::Io(e.to_string());
+    let stop = {
+        let read = drive(&mut stdout, child.stdin.take());
+        tokio::pin!(read);
+        loop {
+            if status.is_some() && out_eof && err_eof {
+                break Stop::Exited;
+            }
+            tokio::select! {
+                _ = cancelled(cancel) => break Stop::Cancelled,
+                _ = &mut deadline => break Stop::Timeout,
+                result = &mut read, if !out_eof => match result {
+                    Ok(()) => out_eof = true,
+                    Err(e) => break Stop::Io(e.to_string()),
                 },
-                Err(e) => break Stop::Io(e.to_string()),
-            },
-            read = stderr.read(&mut err_buf), if !err_eof => match read {
-                Ok(0) => err_eof = true,
-                Ok(n) => tail(&mut diagnostic, &err_buf[..n]),
-                Err(e) => break Stop::Io(e.to_string()),
-            },
-            exit = child.wait(), if status.is_none() => match exit {
-                Ok(exit) => status = Some(exit),
-                Err(e) => break Stop::Io(e.to_string()),
-            },
+                read = stderr.read(&mut err_buf), if !err_eof => match read {
+                    Ok(0) => err_eof = true,
+                    Ok(n) => tail(&mut diagnostic, &err_buf[..n]),
+                    Err(e) => break Stop::Io(e.to_string()),
+                },
+                exit = child.wait(), if status.is_none() => match exit {
+                    Ok(exit) => status = Some(exit),
+                    Err(e) => break Stop::Io(e.to_string()),
+                },
+            }
         }
     };
 
