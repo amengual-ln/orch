@@ -1,24 +1,18 @@
 use orch::{codex::Codex, events::AgentEvent};
 use serde_json::Value;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 use tokio::{process::Command, sync::watch};
 
-fn executable(dir: &std::path::Path) -> PathBuf {
-    let path = dir.join("fake-codex");
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.py"),
-        &path,
-    )
-    .expect("copy fake");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("executable");
-    path
+fn executable() -> PathBuf {
+    // A concurrent spawn can inherit the writable descriptor of a freshly copied script.
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.py")
 }
 
 #[tokio::test]
 async fn cli_smoke_uses_explicit_resume_cwd_policy_and_correlated_events() {
     let launch = tempfile::tempdir().expect("launch cwd");
     let session = tempfile::tempdir().expect("session cwd");
-    let exe = executable(launch.path());
+    let exe = executable();
     let records = launch.path().join("records.jsonl");
     let output = Command::new(env!("CARGO_BIN_EXE_orch"))
         .args(["--smoke-test", "codex", "--codex-bin"])
@@ -119,7 +113,7 @@ async fn failures_emit_exactly_one_terminal_and_no_false_success() {
                 .any(|e| matches!(e, AgentEvent::TurnCompleted { .. }))
         );
     }
-    let exe = executable(dir.path());
+    let exe = executable();
     for case in [
         "incomplete",
         "nonzero",
@@ -170,7 +164,7 @@ async fn cli_interrupt_and_terminate_cancel_and_clean_children() {
         .flat_map(|provider| [Signal::SIGINT, Signal::SIGTERM].map(|signal| (provider, signal)))
     {
         let dir = tempfile::tempdir().expect("tempdir");
-        let exe = executable(dir.path());
+        let exe = executable();
         let records = dir.path().join("pids.json");
         let mut command = Command::new(env!("CARGO_BIN_EXE_orch"));
         command.args(["--smoke-test", provider]);
@@ -249,7 +243,7 @@ async fn cli_interrupt_and_terminate_cancel_and_clean_children() {
 async fn a_failing_event_consumer_cannot_produce_a_successful_turn() {
     let dir = tempfile::tempdir().expect("tempdir");
     let runner = Codex {
-        executable: executable(dir.path()),
+        executable: executable(),
         cwd: dir.path().to_path_buf(),
         timeout: Duration::from_secs(2),
         model: None,
@@ -280,7 +274,7 @@ async fn a_failing_event_consumer_cannot_produce_a_successful_turn() {
 #[tokio::test]
 async fn cli_timeout_emits_one_failure_and_stops_before_resume() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let exe = executable(dir.path());
+    let exe = executable();
     let output = Command::new(env!("CARGO_BIN_EXE_orch"))
         .args([
             "--smoke-test",

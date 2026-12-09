@@ -255,7 +255,6 @@ struct App {
     sessions: Sessions,
     views: Vec<Conversation>,
     selected: usize,
-    keyboard_enhanced: bool,
     spinner: usize,
     create: Option<Create>,
 }
@@ -418,7 +417,6 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
         sessions: Sessions::default(),
         views: Vec::new(),
         selected: 0,
-        keyboard_enhanced: restore.keyboard_enhanced,
         spinner: 0,
         create: None,
     };

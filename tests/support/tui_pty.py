@@ -194,12 +194,17 @@ def flow(binary, root):
     (agy / "LINK.md").symlink_to(root / "outside.txt")
     args = fake_provider(root)
     with Terminal(binary, root, args, env={**os.environ, "NO_COLOR": ""}) as term:
-        term.expect(0, ALT_IN, "Ctrl+j salto", "Ctrl+n")
+        term.expect(0, ALT_IN, "Ctrl+n nueva")
+        assert "Creá una sesión con Ctrl+n" in term.screen.text()
+        assert not any(ch in term.screen.text() for ch in "┌┐└┘│─")
         assert termios.tcgetattr(term.slave) != term.original
         term.expect(term.send(b"\x0e"), "Nueva")
         mark = term.send(b"\tfixture-codex\talpha\t\x15/nonexistent-orch-cwd\r")
         term.expect(mark, "invalid cwd")
-        term.expect(term.send(b"\x15" + os.fsencode(codex) + b"\r"), "alpha", "/codex")
+        term.expect(term.send(b"\x15" + os.fsencode(codex) + b"\r"), "alpha", "/codex", "PgUp/PgDn historial")
+        assert not any(ch in term.screen.text() for ch in "┌┐└┘│─")
+        footer = term.screen.text().splitlines()[-1]
+        assert all(hint not in footer for hint in ("Enter", "Ctrl+j", "Alt+q", "Ctrl+c")), footer
 
         term.send(b"long\r")
         first = requests(codex, 1, term)[0]
@@ -211,7 +216,7 @@ def flow(binary, root):
         # Put resize readiness first while input also waits in the descriptor.
         mark = term.resize(102, 24)
         term.send(b"\x1b[5~" * 9)
-        term.expect(mark, "LINE-00", "long")
+        term.expect(mark, "LINE-00", "long", "PgDn bajar")
         assert re.search(rb"(?:\x1b\[|;)48;5;237[;m]", term.output[mark:])
         term.expect(term.send(b"codex draft"), "codex draft")
 
@@ -225,7 +230,7 @@ def flow(binary, root):
         term.expect(start, "Permiso de agy", "Voy a leer", "y Permitir", "n Denegar")
         screen = term.screen.text()
         assert screen.index("Voy a leer") < screen.index("Permiso de agy")
-        assert "PgUp/PgDn" not in screen and "Mensaje" not in screen
+        assert "PgUp/PgDn ver detalles" not in screen and "Mensaje" not in screen, screen
         term.expect(term.send(b"y"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
         frames = set()
         deadline = time.monotonic() + 3
@@ -293,9 +298,9 @@ def flow(binary, root):
         stopped(pending["pid"])
         assert "Permiso de agy" not in term.screen.text()
 
-        term.expect(term.resize(40, 13), "Alt+q", "beta")
+        term.expect(term.resize(40, 13), "Ctrl+n nueva", "Alt+↑/↓ sesiones", "› · beta")
         term.expect(term.resize(10, 4), "Terminal p")
-        term.expect(term.resize(100, 24), "Alt+q", "beta")
+        term.expect(term.resize(100, 24), "PgUp/PgDn historial", "beta")
         term.send(b"\x1b[1;3A\x15wait\r")
         closing = requests(codex, 3, term)[2]
         mark = term.send(b"\x1bq")
@@ -313,7 +318,7 @@ def enhanced_keyboard(binary, root):
     args = fake_provider(root)
     env = {**os.environ, "NO_COLOR": "1", "CODEX_HOME": codex_home, "ORCH_FAKE_CODEX_HOME": codex_home}
     with Terminal(binary, root, args, enhanced=True, env=env) as term:
-        term.expect(0, KEYBOARD_PUSH, "Shift+Enter")
+        term.expect(0, KEYBOARD_PUSH, "Ctrl+n nueva")
         term.expect(term.send(b"\x1b[110;5u"), "Nueva")
         term.send(b"\x1b[B" * 3 + b"\x1b[A" + b"\x1b[B")
         term.expect(term.send(b"\x1b[117;5u" + os.fsencode(project) + b"\x1b[13u"), "orch-codex-", str(project))

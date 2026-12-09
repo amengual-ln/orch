@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -17,9 +17,27 @@ use orch::{
 use super::{App, Conversation, Create};
 
 const ACCENT: Color = Color::Cyan;
+const PANEL_BACKGROUND: Color = Color::Indexed(235);
 const MESSAGE_BACKGROUND: Color = Color::Indexed(237);
 const MESSAGE_FOREGROUND: Color = Color::Indexed(255);
 pub(super) const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
+
+fn surface(background: Color) -> Style {
+    if crossterm::style::Colored::ansi_color_disabled_memoized() {
+        Style::default()
+    } else {
+        Style::default().fg(MESSAGE_FOREGROUND).bg(background)
+    }
+}
+
+fn panel(title: impl Into<String>, title_style: Style, padding: Padding) -> Block<'static> {
+    Block::new()
+        .title(Line::styled(
+            format!("  {}", title.into()),
+            title_style.bold(),
+        ))
+        .padding(padding)
+}
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
@@ -35,11 +53,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let [sessions, active] = if small {
         Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(body)
     } else {
-        Layout::horizontal([
-            Constraint::Length((body.width / 4).clamp(19, 32)),
+        let [sessions, _, active] = Layout::horizontal([
+            Constraint::Length((body.width / 4 + 2).clamp(19, 32)),
+            Constraint::Length(2),
             Constraint::Min(1),
         ])
-        .areas(body)
+        .areas(body);
+        [sessions, active]
     };
     let items: Vec<_> = app
         .views
@@ -51,23 +71,33 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             } else {
                 indicator(status)
             };
-            ListItem::new(format!(
+            format!(
                 "{} {}",
                 icon,
                 sidebar_alias(
                     view.session.alias(),
-                    sessions.width.saturating_sub(6).into()
+                    sessions.width.saturating_sub(8).into()
                 )
-            ))
+            )
         })
         .collect();
-    let block = Block::bordered().title(" Sesiones ");
-    if items.is_empty() {
-        frame.render_widget(Paragraph::new("Ctrl+n · Nueva").block(block), sessions);
+    let block = panel(
+        "Sesiones",
+        Style::default(),
+        Padding::new(2, 2, u16::from(!small), 0),
+    )
+    .style(surface(PANEL_BACKGROUND));
+    if items.is_empty() || small {
+        let item = items.get(app.selected);
+        let text = item.map_or_else(
+            || Line::from("Ctrl+n  Nueva"),
+            |item| Line::styled(format!("› {item}"), Style::default().bold()),
+        );
+        frame.render_widget(Paragraph::new(text).block(block), sessions);
     } else {
-        let list = List::new(items)
+        let list = List::new(items.into_iter().map(ListItem::new))
             .block(block)
-            .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+            .highlight_style(Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED))
             .highlight_symbol("› ");
         frame.render_stateful_widget(
             list,
@@ -76,16 +106,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         );
     }
 
-    let newline = if app.keyboard_enhanced {
-        "Shift+Enter"
-    } else {
-        "Ctrl+j"
-    };
-    let mut status = if small {
-        "Enter enviar · Alt+↑/↓ · Alt+q".to_owned()
-    } else {
-        format!("Enter enviar · {newline} salto · Alt+↑/↓ cambiar · Ctrl+n nueva · Alt+q salir")
-    };
+    let mut status = match (app.views.is_empty(), area.width) {
+        (false, 54..) => "Ctrl+n nueva   Alt+↑/↓ sesiones   PgUp/PgDn historial",
+        (false, 32..) => "Ctrl+n nueva   Alt+↑/↓ sesiones",
+        _ => "Ctrl+n nueva",
+    }
+    .to_owned();
     let shared_cwd = app.views.get(app.selected).is_some_and(|selected| {
         app.views
             .iter()
@@ -103,21 +129,20 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             SPINNER[app.spinner],
         );
         if app.create.is_none() && view.session.permission().is_some() {
-            status = "Esc cancelar turno · Alt+↑/↓ cambiar".to_owned();
+            status = "Esc cancelar turno   Alt+↑/↓ cambiar".to_owned();
         }
         if !view.notice.is_empty() {
-            status = format!("{} · {}", visible(&view.notice), status);
+            status = visible(&view.notice);
         }
     } else {
         frame.render_widget(
-            Paragraph::new("Abrí una sesión con Ctrl+n.").block(Block::bordered().title(" Orch ")),
+            Paragraph::new("Creá una sesión con Ctrl+n para empezar.")
+                .block(panel("Orch", Style::default(), Padding::new(2, 2, 1, 0)))
+                .wrap(Wrap { trim: true }),
             active,
         );
     }
-    frame.render_widget(
-        Paragraph::new(status).style(Style::default().fg(ACCENT)),
-        bar,
-    );
+    frame.render_widget(Paragraph::new(status).style(surface(PANEL_BACKGROUND)), bar);
     if let Some(create) = &app.create {
         draw_create(frame, area, create);
     }
@@ -130,9 +155,8 @@ fn draw_permission(
     description: Vec<String>,
 ) {
     let accent = Style::default().fg(Color::Yellow);
-    let block = Block::bordered()
-        .border_style(accent)
-        .title(Line::styled(" Permiso de agy ", accent.bold()));
+    let block =
+        panel("Permiso de agy", accent, Padding::new(2, 2, 0, 1)).style(surface(PANEL_BACKGROUND));
     let inside = block.inner(area);
     let clipped = description.len() >= usize::from(inside.height);
     view.permission_page = inside.height - 1 - u16::from(clipped);
@@ -148,7 +172,7 @@ fn draw_permission(
     if clipped {
         text.push(Line::from("PgUp/PgDn ver detalles"));
     }
-    text.push(Line::styled("y Permitir · n Denegar", accent.bold()));
+    text.push(Line::styled("y Permitir   n Denegar", accent.bold()));
     frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
@@ -216,7 +240,7 @@ fn draw_active(
     let description = view
         .shown_permission
         .as_ref()
-        .map(|request| wrap(&request.description, usize::from(area.width - 2)));
+        .map(|request| wrap(&request.description, usize::from(area.width - 4)));
     let input_height = description.as_ref().map_or_else(
         || if area.height > 10 { 4 } else { 3 },
         |lines| (lines.len() + 3).min(usize::from((area.height / 2).max(5))) as u16,
@@ -246,31 +270,50 @@ fn draw_active(
         Status::Error => " · Error",
         Status::Closed => " · Cerrada",
     };
+    let compact = area.width < 44;
     let model = visible(
         view.model
             .reported()
             .or(model.as_deref())
-            .unwrap_or("modelo automático"),
+            .unwrap_or(if compact {
+                "automático"
+            } else {
+                "modelo automático"
+            }),
     );
-    let detail_text = format!(
-        "{provider} · {model}{state}\n{}{}",
-        visible(&view.session.cwd().display().to_string()),
-        if shared_cwd { " · cwd compartido" } else { "" },
-    );
+    let metadata = if compact {
+        format!("{state}  {model}")
+    } else {
+        format!("  {model}{state}")
+    };
+    let detail_text = vec![
+        Line::from(vec![
+            Span::styled(provider, Style::default().bold()),
+            Span::raw(metadata),
+        ]),
+        Line::from(format!(
+            "{}{}",
+            if shared_cwd { "cwd compartido  " } else { "" },
+            visible(&view.session.cwd().display().to_string()),
+        )),
+    ];
     frame.render_widget(
-        Paragraph::new(detail_text).style(Style::default().fg(ACCENT)),
+        Paragraph::new(detail_text).block(Block::new().padding(Padding::horizontal(2))),
         detail,
     );
 
-    let title = if status == Status::Cancelling {
-        " Cancelando ".into()
+    let (title, title_style) = if status == Status::Cancelling {
+        ("Cancelando".into(), Style::default().fg(Color::Yellow))
     } else if view.is_waiting() {
-        format!(" {spinner} Respondiendo ")
+        (
+            format!("{spinner} Respondiendo"),
+            Style::default().fg(ACCENT),
+        )
     } else {
-        " Conversación ".into()
+        ("Conversación".into(), Style::default())
     };
-    let block = Block::bordered().title(title);
-    let inside = block.inner(history);
+    let padding = Padding::new(2, 2, 1, 0);
+    let inside = Block::new().title("").padding(padding).inner(history);
     if inside.width != view.width {
         view.width = inside.width;
         view.completed_turns = 0;
@@ -320,13 +363,22 @@ fn draw_active(
         .take(height)
         .cloned()
         .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(lines).block(block), history);
+    let title = if offset < bottom {
+        format!("{title}   PgDn bajar")
+    } else {
+        title
+    };
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(title, title_style, padding)),
+        history,
+    );
 
     if let Some(description) = description {
         draw_permission(frame, input, view, description);
         return;
     }
-    let prompt = Block::bordered().title(" Mensaje ");
+    let prompt = panel("Mensaje", Style::default(), Padding::new(2, 2, 0, 1))
+        .style(surface(PANEL_BACKGROUND));
     let inside = prompt.inner(input);
     let lines = wrap(&view.draft, usize::from(inside.width.max(1)));
     let end = lines.len().saturating_sub(usize::from(inside.height));
@@ -345,12 +397,11 @@ fn draw_active(
 fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     let inset = usize::from(width > 2);
     let content_width = width.saturating_sub(inset * 2).max(1);
-    let style = if crossterm::style::Colored::ansi_color_disabled_memoized() {
-        Style::default().add_modifier(Modifier::REVERSED)
+    let style = surface(MESSAGE_BACKGROUND);
+    let style = if style.bg.is_none() {
+        style.reversed()
     } else {
-        Style::default()
-            .fg(MESSAGE_FOREGROUND)
-            .bg(MESSAGE_BACKGROUND)
+        style
     };
     lines.extend(wrap(&turn.prompt, content_width).into_iter().map(|text| {
         let padding = width.saturating_sub(UnicodeWidthStr::width(text.as_str()) + inset);
@@ -477,7 +528,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 fn draw_create(frame: &mut Frame, area: Rect, create: &Create) {
     let width = area.width.min(72);
-    let height = area.height.min(12);
+    let height = area.height.min(11);
     let modal = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
@@ -501,7 +552,7 @@ fn draw_create(frame: &mut Frame, area: Rect, create: &Create) {
         .enumerate()
         .map(|(index, (label, value))| {
             let style = if create.field == index {
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
             } else {
                 Style::default()
             };
@@ -518,11 +569,14 @@ fn draw_create(frame: &mut Frame, area: Rect, create: &Create) {
         text.push(Line::styled(visible(error), Color::Red));
     }
     text.push(Line::from(
-        "↑/↓ o Tab campo · ←/→ proveedor · Enter crear · Esc cerrar",
+        "Tab campo   ←/→ proveedor   Enter crear   Esc cerrar",
     ));
     frame.render_widget(
         Paragraph::new(text)
-            .block(Block::bordered().title(" Nueva sesión "))
+            .block(
+                panel("Nueva sesión", Style::default(), Padding::new(2, 2, 1, 0))
+                    .style(surface(PANEL_BACKGROUND)),
+            )
             .wrap(Wrap { trim: true }),
         modal,
     );
