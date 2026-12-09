@@ -135,6 +135,7 @@ class Terminal:
         self.read(.03)
         assert ALT_IN in self.output and ALT_OUT in self.output, bytes(self.output)[-1000:]
         assert b"\x1b[?2004h" in self.output and b"\x1b[?2004l" in self.output
+        assert self.output.index(b"\x1b[?1006h") < self.output.index(b"\x1b[?1006l") < self.output.index(ALT_OUT)
         assert termios.tcgetattr(self.slave) == self.original
         if self.enhanced:
             assert self.output.index(KEYBOARD_PUSH) < self.output.index(KEYBOARD_POP) < self.output.index(ALT_OUT)
@@ -194,12 +195,17 @@ def flow(binary, root):
     (agy / "LINK.md").symlink_to(root / "outside.txt")
     args = fake_provider(root)
     with Terminal(binary, root, args, env={**os.environ, "NO_COLOR": ""}) as term:
-        term.expect(0, ALT_IN, "Ctrl+j salto", "Ctrl+n")
+        term.expect(0, ALT_IN, "Ctrl+n nueva")
+        assert "Creá una sesión con Ctrl+n" in term.screen.text()
+        assert not any(ch in term.screen.text() for ch in "┌┐└┘│─")
         assert termios.tcgetattr(term.slave) != term.original
         term.expect(term.send(b"\x0e"), "Nueva")
         mark = term.send(b"\tfixture-codex\talpha\t\x15/nonexistent-orch-cwd\r")
         term.expect(mark, "invalid cwd")
-        term.expect(term.send(b"\x15" + os.fsencode(codex) + b"\r"), "alpha", "/codex")
+        term.expect(term.send(b"\x15" + os.fsencode(codex) + b"\r"), "alpha", "/codex", "PgUp/PgDn historial")
+        assert not any(ch in term.screen.text() for ch in "┌┐└┘│─")
+        footer = term.screen.text().splitlines()[-1]
+        assert all(hint not in footer for hint in ("Enter", "Ctrl+j", "Alt+q", "Ctrl+c")), footer
 
         term.send(b"long\r")
         first = requests(codex, 1, term)[0]
@@ -211,7 +217,7 @@ def flow(binary, root):
         # Put resize readiness first while input also waits in the descriptor.
         mark = term.resize(102, 24)
         term.send(b"\x1b[5~" * 9)
-        term.expect(mark, "LINE-00", "long")
+        term.expect(mark, "LINE-00", "long", "PgDn bajar")
         assert re.search(rb"(?:\x1b\[|;)48;5;237[;m]", term.output[mark:])
         term.expect(term.send(b"codex draft"), "codex draft")
 
@@ -225,7 +231,7 @@ def flow(binary, root):
         term.expect(start, "Permiso de agy", "Voy a leer", "y Permitir", "n Denegar")
         screen = term.screen.text()
         assert screen.index("Voy a leer") < screen.index("Permiso de agy")
-        assert "PgUp/PgDn" not in screen and "Mensaje" not in screen
+        assert "PgUp/PgDn ver detalles" not in screen and "Mensaje" not in screen, screen
         term.expect(term.send(b"y"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
         frames = set()
         deadline = time.monotonic() + 3
@@ -293,9 +299,9 @@ def flow(binary, root):
         stopped(pending["pid"])
         assert "Permiso de agy" not in term.screen.text()
 
-        term.expect(term.resize(40, 13), "Alt+q", "beta")
+        term.expect(term.resize(40, 13), "Ctrl+n nueva", "Alt+↑/↓ sesiones", "› · beta")
         term.expect(term.resize(10, 4), "Terminal p")
-        term.expect(term.resize(100, 24), "Alt+q", "beta")
+        term.expect(term.resize(100, 24), "PgUp/PgDn historial", "beta")
         term.send(b"\x1b[1;3A\x15wait\r")
         closing = requests(codex, 3, term)[2]
         mark = term.send(b"\x1bq")
@@ -313,7 +319,7 @@ def enhanced_keyboard(binary, root):
     args = fake_provider(root)
     env = {**os.environ, "NO_COLOR": "1", "CODEX_HOME": codex_home, "ORCH_FAKE_CODEX_HOME": codex_home}
     with Terminal(binary, root, args, enhanced=True, env=env) as term:
-        term.expect(0, KEYBOARD_PUSH, "Shift+Enter")
+        term.expect(0, KEYBOARD_PUSH, "Ctrl+n nueva")
         term.expect(term.send(b"\x1b[110;5u"), "Nueva")
         term.send(b"\x1b[B" * 3 + b"\x1b[A" + b"\x1b[B")
         term.expect(term.send(b"\x1b[117;5u" + os.fsencode(project) + b"\x1b[13u"), "orch-codex-", str(project))
@@ -330,6 +336,42 @@ def enhanced_keyboard(binary, root):
         assert submitted["prompt"] == "!é\nqx"
         term.expect(0, "RESPUESTA", "gpt-fixture-sol medium", b"\x1b[7m")
         term.send(b"\x1b[113;3u")
+        term.finish(0)
+
+
+def chat_input(binary, root):
+    with Terminal(binary, root, fake_provider(root)) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e"), "Nueva sesión")
+        term.expect(term.send(b"\r"), "Mensaje")
+        term.expect(term.send(b"long\r"), "LINE-49")
+        def up(column, row):
+            return f"\x1b[<64;{column};{row}M".encode()
+
+        down = b"\x1b[<65;46;10M"
+        # Editing forces a frame after wheels over the sidebar and composer.
+        term.expect(term.send((up(5, 10) + up(46, 22)) * 16 + b"outside"), "outside")
+        assert "LINE-49" in term.screen.text() and "PgDn bajar" not in term.screen.text()
+        term.expect(term.send(up(46, 10) * 24), "LINE-00", "PgDn bajar")
+        term.expect(term.send(down * 24), "LINE-49")
+        assert "PgDn bajar" not in term.screen.text()
+
+        # Edit multibyte text in the middle, then move between visible rows.
+        mark = term.send(b"\x15" + "aéc\n123\n789".encode())
+        term.expect(mark, "123", "789")
+        term.expect(term.send(b"\x1b[D\x1b[A\x1b[A\x7fB"), "aBc")
+        line = term.screen.text().splitlines()[term.screen.row - 1]
+        assert line[term.screen.column - 1:].startswith("c"), (term.screen.row, term.screen.column, line)
+        term.send(b"\x1b[B\x1b[D\x1b[3~Z\x1b[C\r")
+        assert requests(root, 2, term)[1]["prompt"] == "aBc\n1Z3\n789"
+        term.expect(mark, "RESPUESTA")
+
+        term.expect(term.resize(40, 13), "Mensaje")
+        wrapped = b"A" * 36 + b"ab"
+        term.expect(term.send(wrapped), "ab")
+        term.send(b"\x1b[AX\r")
+        assert requests(root, 3, term)[2]["prompt"] == "AAX" + "A" * 34 + "ab"
+        term.send(b"\x1bq")
         term.finish(0)
 
 
