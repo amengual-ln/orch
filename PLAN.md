@@ -200,6 +200,8 @@ El 27 de noviembre de 2026 una prueba real de la TUI creó por teclado dos sesio
 
 **Punto de revisión:** usar este flujo en repositorios reales y ajustar teclas, legibilidad y estados antes de sumar infraestructura. No es necesario completar todo el roadmap para empezar a usar orch.
 
+Resultado de la revisión (2026-12-08, [PR #5](https://github.com/amengual-ln/orch/pull/5)): la TUI de agy muestra la respuesta incremental y la actividad de herramientas mediante ACP. Las solicitudes aparecen en un panel debajo del historial. `y` permite una vez, `n` deniega y `Esc` cancela el turno. `PgUp` y `PgDn` aparecen en el panel cuando hay más detalles de los que caben. Se probó manualmente con agy autenticado la lectura de `PLAN.md` desde el proyecto y se validó el panel actualizado. Las pruebas offline verifican aprobación, denegación, desplazamiento por una solicitud larga, cancelación, reanudación y bloqueo de una lectura por un enlace simbólico que sale del proyecto. La validación completa de lectura por proveedor sigue registrada como deuda de acceso a archivos.
+
 ## 4. Roadmap posterior
 
 Estas etapas preservan la visión original; se detallarán al terminar la TUI mínima. No crear sus módulos o dependencias por anticipado.
@@ -252,11 +254,11 @@ Inicializar idempotentemente `~/.orch/shared/` con `mcp.json`, `memory/` y `skil
 
 ## 5. Reglas de ejecución y verificación
 
-Las reglas permanentes y los comandos de calidad están en [AGENTS.md](AGENTS.md). Umbral automatizado: 90% de cobertura de líneas de producción, además de pruebas explícitas para todos los flujos críticos. Estado tras la fase 3: 28 tests offline, 94,75% de líneas cubiertas (2026-11-28); ver [CI](.github/workflows/ci.yml). La medición excluye solo el código de tests, no módulos de producción.
+Las reglas permanentes y los comandos de calidad están en [AGENTS.md](AGENTS.md). El [check de CI](.github/workflows/ci.yml) exige 90% de cobertura de líneas de producción y pruebas de los flujos críticos. Con los ajustes de agy de la fase 3, pasaron formato, compilación, Clippy y 28 tests offline en el host Linux. La cobertura local fue de 93,40% (2223 de 2380 líneas de producción, 2026-12-08).
 
 
 - Completar y verificar cada fase inicial antes de avanzar; el roadmap posterior puede reordenarse según uso real. Actualizar este archivo con decisiones y resultados concretos.
-- Fases 1, 2 y 3 completadas. La fase 4 corresponde a persistencia, configuración y Claude.
+- Fases 1, 2 y 3 completadas en `main`. Los ajustes de agy surgidos de la revisión de la fase 3 están en el PR #5. La próxima fase es la 4, que comienza por la persistencia y restauración de sesiones y continúa con configuración y Claude.
 - No usar `unwrap()` en producción. Errores del proveedor, eventos nuevos y stdout inválido no deben causar panic ni éxito silencioso.
 - Nunca usar `println!`/`eprintln!` con la TUI activa; usar tracing en archivo. La CLI headless sí puede imprimir eventos normalizados.
 - Dejar pruebas pequeñas y deterministas para parsing, transiciones y ciclo de vida de procesos. Usar mocks/procesos controlados donde permitan reproducir fallos; evitar suites que solo repitan la implementación.

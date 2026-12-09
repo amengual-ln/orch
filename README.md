@@ -2,7 +2,7 @@
 
 Orquestador de agentes de código locales, orientado a una TUI manejada desde el teclado. El alcance y las fases están en [PLAN.md](PLAN.md).
 
-**Estado: fase 3.** Orch ofrece una interfaz de terminal para crear, alternar y reanudar sesiones de Codex y agy/Gemini.
+**Estado: fase 3 completa.** Orch ofrece una interfaz de terminal para crear, alternar y reanudar sesiones de Codex y agy/Gemini. Los ajustes de permisos y actividad de agy están en el [PR #5](https://github.com/amengual-ln/orch/pull/5). La [fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude) empieza por guardar y restaurar sesiones.
 
 ## Requisitos
 
@@ -68,7 +68,7 @@ cargo install cargo-llvm-cov --locked --version 0.9.2
 cargo llvm-cov --locked --all-targets --ignore-filename-regex '(^|/)tests/' --fail-under-lines 90
 ```
 
-Medición del 28 de noviembre de 2026: **94,75%** (1767 de 1865 líneas), con **28 tests offline** en Linux. Las pruebas de pseudoterminal cubren la navegación, el borrador, el scroll, la cancelación selectiva, el resize y la restauración de la terminal. La cobertura de líneas no mide por sí sola todas las combinaciones de ramas o carreras.
+Medición del 8 de diciembre de 2026: **93,40%** (2223 de 2380 líneas), con **28 tests offline** en Linux. Las pruebas de pseudoterminal cubren los permisos de agy, la navegación, el borrador, el desplazamiento, la cancelación selectiva, el cambio de tamaño y la restauración de la terminal.
 
 [El workflow](.github/workflows/ci.yml) prepara Rust 1.100.0 y ejecuta formato, check, Clippy, tests y el umbral de cobertura en pushes y pull requests. Los comandos se verificaron localmente en el host; los resultados de cada ejecución remota se consultan en GitHub Actions y en el PR correspondiente.
 
@@ -154,7 +154,7 @@ El parser Codex de 1B se centra en conversación, mensajes completos y cierre de
 | 1A, Codex 0.172.0 (2026-11-25) | Dos turnos reales con mismo `thread_id`, marcador recuperado y exit code 0. |
 | 1A-agy, agy 1.5.17 (2026-11-26) | Gemini `gemini-3.8-flash-low`: reanudación por ID y dos turnos en un proceso vivo, deltas reales y errores controlados. |
 | 1B, runner Rust (2026-11-26) | Smoke real de dos turnos con exit code 0 e ID conservado; cwd de ambos procesos comprobado mediante `/proc`. |
-| Verificación 1B | `cargo check`, ocho tests offline iniciales en el host, rustfmt y Clippy sin warnings; la suite ampliada tiene 14 tests y 94,75% de cobertura. |
+| Verificación 1B | Pasaron `cargo check`, ocho tests offline iniciales en el host, rustfmt y Clippy. |
 | 1C, runners Rust (2026-11-27) | Smoke real de dos turnos por proveedor con exit code 0, ID conservado y marcador recuperado. Se verificó el cwd de los cuatro procesos mediante `/proc`. agy confirmó `gemini-3.8-flash-low` y permisos `strict`. |
 
 Detalles y comandos directos de los proveedores: [fixtures Codex](tests/fixtures/codex-0.172.0/README.md) y [fixtures agy/Gemini](tests/fixtures/agy-1.5.17/README.md). Las capturas de 1A son históricas; las notas de ausencia de proyecto Rust describen ese momento.
