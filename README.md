@@ -43,7 +43,7 @@ El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo dist
 
 El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. En agy, Orch muestra el modelo informado por ACP durante el turno.
 
-En agy, las respuestas aparecen a medida que llegan y el historial muestra qué herramienta está en curso, cuál terminó y cuál falló. Cuando agy pide permiso, **Ctrl+y** permite esa acción una vez, **Ctrl+d** la deniega y **Esc** cancela el turno. **PgUp** y **PgDn** permiten recorrer solicitudes largas. Podés cambiar de sesión mientras una solicitud espera respuesta.
+En agy, las respuestas aparecen a medida que llegan y el historial muestra qué herramienta está en curso, cuál terminó y cuál falló. Cuando agy pide permiso, el panel aparece debajo del historial, en el lugar del campo de mensaje. **y** permite esa acción una vez, **n** la deniega y **Esc** cancela el turno. Si los detalles ocupan más espacio que el panel, **PgUp** y **PgDn** permiten recorrerlos. Podés cambiar de sesión mientras una solicitud espera respuesta.
 
 Orch ejecuta `agy acp --sandbox` con una copia privada y temporal de los ajustes del proveedor por sesión. Conserva las reglas de consulta y denegación, aplica permisos estrictos y quita las autorizaciones automáticas del perfil temporal. Para las lecturas nativas, valida las rutas informadas por agy después de resolver los enlaces simbólicos y deniega las que quedan fuera del cwd de la sesión. Esa comprobación ocurre al solicitar permiso. Las operaciones que realiza un comando aprobado se rigen por el sandbox de terminal de agy. [Protocolo ACP](https://antigravity.google/docs/cli/acp)
 

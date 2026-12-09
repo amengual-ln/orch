@@ -222,8 +222,11 @@ def flow(binary, root):
         active_agy = requests(agy, 1, term)[0]
         assert active_agy["model"] == "fixture-agy-default"
         assert active_agy["cwd"] == str(agy)
-        term.expect(start, "Permiso de agy", "Leer PLAN.md")
-        term.expect(term.send(b"\x19"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
+        term.expect(start, "Permiso de agy", "Voy a leer", "y Permitir", "n Denegar")
+        screen = term.screen.text()
+        assert screen.index("Voy a leer") < screen.index("Permiso de agy")
+        assert "PgUp/PgDn" not in screen and "Mensaje" not in screen
+        term.expect(term.send(b"y"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
         frames = set()
         deadline = time.monotonic() + 3
         while len(frames) < 2 and time.monotonic() < deadline:
@@ -266,12 +269,17 @@ def flow(binary, root):
         assert recovered["resumed"]
         term.expect(recovering, "Lista · reanuda")
         sending = term.send(b"permiso si\r")
-        term.expect(sending, "Permiso de agy", "Leer nota.txt", "Ctrl+y permitir")
-        term.expect(term.send(b"\x19"), "LECTURA APROBADA", "Lista · reanuda")
+        term.expect(sending, "Permiso de agy", "Leer nota.txt", "y Permitir")
+        term.expect(term.send(b"y"), "LECTURA APROBADA", "Lista · reanuda")
 
         sending = term.send(b"permiso no\r")
-        term.expect(sending, "Permiso de agy", "Leer nota.txt", "Ctrl+d denegar")
-        term.expect(term.send(b"\x04"), "Se rechazó una solicitud", "Falló")
+        term.expect(sending, "Permiso de agy", "Leer nota.txt", "n Denegar")
+        term.send(b"\x1b[200~y\x1b[201~\x19")
+        term.expect(term.resize(40, 13), "PgUp/PgDn ver detalles", "y Permitir", "n Denegar")
+        term.expect(term.send(b"\x1b[6~" * 5), "FIN-DETALLES", "n Denegar")
+        term.expect(term.send(b"\x1b[5~" * 5), "Leer nota.txt", "PgUp/PgDn ver detalles")
+        term.expect(term.resize(104, 24), "Permiso de agy", "n Denegar")
+        term.expect(term.send(b"n"), "Se rechazó una solicitud", "Falló")
 
         sending = term.send(b"permiso afuera\r")
         term.expect(sending, "Lectura de agy denegada")

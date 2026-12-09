@@ -152,6 +152,7 @@ struct Conversation {
     notice: String,
     shown_permission: Option<orch::session::Permission>,
     permission_scroll: u16,
+    permission_page: u16,
     offset: Option<usize>,
     scroll_request: isize,
     width: u16,
@@ -171,6 +172,7 @@ impl Conversation {
             notice: String::new(),
             shown_permission: None,
             permission_scroll: 0,
+            permission_page: 0,
             offset: None,
             scroll_request: 0,
             width: 0,
@@ -298,7 +300,12 @@ impl App {
             }
             return true;
         }
-        if key.is_some_and(|key| control(key, 'n')) {
+        if key.is_some_and(|key| control(key, 'n'))
+            && self
+                .views
+                .get(self.selected)
+                .is_none_or(|view| view.session.permission().is_none())
+        {
             self.create = Some(Create::new(&self.options.cwd));
             return true;
         }
@@ -307,22 +314,37 @@ impl App {
         };
         match key {
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Down => {
+                active.shown_permission = None;
                 self.selected = (self.selected + 1) % self.views.len();
             }
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Up => {
+                active.shown_permission = None;
                 self.selected = (self.selected + self.views.len() - 1) % self.views.len();
             }
-            Some(key) if active.shown_permission.is_some() => {
-                if key.kind == KeyEventKind::Press && (control(key, 'y') || control(key, 'd')) {
-                    if let Some(permission) = active.shown_permission.take() {
-                        permission.answer(control(key, 'y'));
+            _ if active.shown_permission.is_some() || active.session.permission().is_some() => {
+                match key {
+                    Some(KeyEvent {
+                        code: KeyCode::Char(letter @ ('y' | 'n')),
+                        modifiers: KeyModifiers::NONE,
+                        kind: KeyEventKind::Press,
+                        ..
+                    }) => {
+                        if let Some(permission) = &active.shown_permission {
+                            permission.answer(letter == 'y');
+                        }
                     }
-                } else if key.code == KeyCode::PageDown {
-                    active.permission_scroll = active.permission_scroll.saturating_add(5);
-                } else if key.code == KeyCode::PageUp {
-                    active.permission_scroll = active.permission_scroll.saturating_sub(5);
-                } else if key.code == KeyCode::Esc {
-                    active.cancel();
+                    Some(key) if key.code == KeyCode::PageDown => {
+                        active.permission_scroll = active
+                            .permission_scroll
+                            .saturating_add(active.permission_page);
+                    }
+                    Some(key) if key.code == KeyCode::PageUp => {
+                        active.permission_scroll = active
+                            .permission_scroll
+                            .saturating_sub(active.permission_page);
+                    }
+                    Some(key) if key.code == KeyCode::Esc => active.cancel(),
+                    _ => {}
                 }
             }
             Some(key) if key.code == KeyCode::PageDown => active.scroll_request += 1,

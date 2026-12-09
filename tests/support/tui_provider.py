@@ -110,6 +110,8 @@ def acp():
         name = "LINK.md" if prompt == "permiso afuera" else "nota.txt"
         tool = {"toolCallId": "approval-1", "title": f"Leer {name}", "kind": "read",
                 "name": "read_file", "locations": [{"path": str(Path.cwd() / name)}]}
+        if prompt == "permiso no":
+            tool["rawInput"] = {"detalle": "x" * 42 + "FIN-DETALLES"}
         update("tool_call", **tool, status="pending")
         expected = "once" if prompt == "permiso si" else "reject"
         assert ask(tool) == expected
