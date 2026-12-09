@@ -5,18 +5,12 @@ use std::{
 };
 
 use serde_json::Value;
-use tokio::{
-    sync::watch,
-    task::{self, JoinHandle},
-};
+use tokio::task::{self, JoinHandle};
 
 use orch::{
-    agy::Agy,
     events::AgentEvent,
     session::{Provider, Session},
 };
-
-use super::Options;
 
 const MAX_TAIL: u64 = 512 * 1024;
 
@@ -38,12 +32,27 @@ impl Model {
         self.label.as_deref()
     }
 
-    pub(super) async fn refresh(
-        &mut self,
-        session: &Session,
-        options: &Options,
-        cancel: &watch::Receiver<bool>,
-    ) -> bool {
+    pub(super) async fn refresh(&mut self, session: &Session) -> bool {
+        if matches!(session.provider(), Provider::Agy { .. }) {
+            let label = session.inspect(|snapshot| {
+                snapshot
+                    .history
+                    .last()?
+                    .events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match event {
+                        AgentEvent::ModelReported { label } => Some(label.clone()),
+                        _ => None,
+                    })
+            });
+            if let Some(label) = label {
+                let changed = self.label.as_ref() != Some(&label);
+                self.label = Some(label);
+                return changed;
+            }
+            return false;
+        }
         let updated = if self.lookup.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(lookup) = self.lookup.take()
             && let Ok(Some(report)) = lookup.await
@@ -71,46 +80,21 @@ impl Model {
         });
         if let Some((turn, id)) = next {
             self.checked_turn = turn;
-            match session.provider() {
-                Provider::Agy { model: None } if self.label.is_none() => {
-                    let runner = Agy {
-                        executable: options.agy.clone(),
-                        cwd: session.cwd().to_path_buf(),
-                        timeout: options.timeout,
-                        model: None,
-                    };
-                    let mut cancel = cancel.clone();
-                    self.lookup = Some(task::spawn(async move {
-                        let label = runner.reported_model(&id, &mut cancel).await?;
-                        Some(Report {
-                            rollout: None,
-                            label,
-                        })
-                    }));
-                }
-                Provider::Agy { .. } => {}
-                Provider::Codex { .. } => {
-                    let rollout = self.rollout.clone();
-                    self.lookup = Some(task::spawn_blocking(move || {
-                        let path = rollout.or_else(|| find_rollout(&id))?;
-                        read_model(&path).map(|label| Report {
-                            rollout: Some(path),
-                            label,
-                        })
-                    }));
-                }
-            }
+            let rollout = self.rollout.clone();
+            self.lookup = Some(task::spawn_blocking(move || {
+                let path = rollout.or_else(|| find_rollout(&id))?;
+                read_model(&path).map(|label| Report {
+                    rollout: Some(path),
+                    label,
+                })
+            }));
         }
         updated
     }
 
-    pub(super) async fn shutdown(&mut self, provider: &Provider) {
+    pub(super) fn shutdown(&mut self) {
         if let Some(task) = self.lookup.take() {
-            if matches!(provider, Provider::Agy { .. }) {
-                let _ = task.await;
-            } else {
-                task.abort();
-            }
+            task.abort();
         }
     }
 }

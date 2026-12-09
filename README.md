@@ -2,14 +2,14 @@
 
 Orquestador de agentes de código locales, orientado a una TUI manejada desde el teclado. El alcance y las fases están en [PLAN.md](PLAN.md).
 
-**Estado: fase 3.** Orch ofrece una interfaz de terminal para crear, alternar y reanudar sesiones de Codex y agy/Gemini.
+**Estado: fase 3 completa.** Orch ofrece una interfaz de terminal para crear, alternar y reanudar sesiones de Codex y agy/Gemini. Los ajustes de permisos y actividad de agy están en el [PR #5](https://github.com/amengual-ln/orch/pull/5). La [fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude) empieza por guardar y restaurar sesiones.
 
 ## Requisitos
 
 - Linux.
 - Rust y Cargo **1.100 o posterior**, edición 2024. La versión mínima verificada es 1.100.0; `Cargo.lock` fija las dependencias del binario.
 - Python 3 para las pruebas offline de procesos, usando solo su biblioteca estándar.
-- Para los smoke tests reales: Codex o agy instalado, autenticación válida, acceso al servicio y directorio de estado local escribible. Se verificó con `codex-cli 0.172.0` y `agy 1.5.17`.
+- Para la TUI de agy, necesitás un CLI autenticado que admita `agy acp` y `--gemini-dir`. Se verificó con `agy 1.5.22`. Para los smoke tests headless se verificó `codex-cli 0.172.0` y `agy 1.5.17`.
 
 Con rustup podés instalar la misma versión que usa CI y sus componentes de desarrollo:
 
@@ -41,9 +41,11 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
 
-El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. Orch consulta el modelo predeterminado de agy cuando el proveedor termina el primer turno con ID de conversación.
+El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. En agy, Orch muestra el modelo informado por ACP durante el turno.
 
-agy ejecuta cada turno en modo estricto y rechaza las herramientas que requieren confirmación. Para probar una conversación en un repositorio, podés enviar «Respondé solo holi, sin usar herramientas ni leer archivos». [Permisos de agy en modo headless](https://antigravity.google/docs/cli/headless/#permissions-in-headless-mode)
+En agy, las respuestas aparecen a medida que llegan y el historial muestra qué herramienta está en curso, cuál terminó y cuál falló. Cuando agy pide permiso, el panel aparece debajo del historial, en el lugar del campo de mensaje. **y** permite esa acción una vez, **n** la deniega y **Esc** cancela el turno. Si los detalles ocupan más espacio que el panel, **PgUp** y **PgDn** permiten recorrerlos. Podés cambiar de sesión mientras una solicitud espera respuesta.
+
+Orch ejecuta `agy acp --sandbox` con una copia privada y temporal de los ajustes del proveedor por sesión. Conserva las reglas de consulta y denegación, aplica permisos estrictos y quita las autorizaciones automáticas del perfil temporal. Para las lecturas nativas, valida las rutas informadas por agy después de resolver los enlaces simbólicos y deniega las que quedan fuera del cwd de la sesión. Esa comprobación ocurre al solicitar permiso. Las operaciones que realiza un comando aprobado se rigen por el sandbox de terminal de agy. [Protocolo ACP](https://antigravity.google/docs/cli/acp)
 
 El historial vive en memoria durante la ejecución. Los logs operativos van a `.orch/orch.log` desde el cwd de arranque. La CLI de smoke tests sigue disponible con `--smoke-test`.
 
@@ -66,7 +68,7 @@ cargo install cargo-llvm-cov --locked --version 0.9.2
 cargo llvm-cov --locked --all-targets --ignore-filename-regex '(^|/)tests/' --fail-under-lines 90
 ```
 
-Medición del 28 de noviembre de 2026: **94,75%** (1767 de 1865 líneas), con **28 tests offline** en Linux. Las pruebas de pseudoterminal cubren la navegación, el borrador, el scroll, la cancelación selectiva, el resize y la restauración de la terminal. La cobertura de líneas no mide por sí sola todas las combinaciones de ramas o carreras.
+Medición del 8 de diciembre de 2026: **93,40%** (2223 de 2380 líneas), con **28 tests offline** en Linux. Las pruebas de pseudoterminal cubren los permisos de agy, la navegación, el borrador, el desplazamiento, la cancelación selectiva, el cambio de tamaño y la restauración de la terminal.
 
 [El workflow](.github/workflows/ci.yml) prepara Rust 1.100.0 y ejecuta formato, check, Clippy, tests y el umbral de cobertura en pushes y pull requests. Los comandos se verificaron localmente en el host; los resultados de cada ejecución remota se consultan en GitHub Actions y en el PR correspondiente.
 
@@ -118,7 +120,7 @@ El timeout es por turno, 120 segundos por defecto, y admite valores entre 1 y 86
 
 stdout contiene JSONL normalizado: cada evento tiene `session_id`, `turn_id` y `event`. Los eventos implementados son `turn_started`, `session_initialized`, `text_delta`, `message_completed`, `turn_completed`, `turn_failed` y `turn_cancelled`.
 
-Los mensajes completos son contenido de conversación; `turn_completed.final_text` consolida el resultado y no es otro mensaje para agregar al historial. agy emite `text_delta` con el índice del paso como `message_id`, incluido el fragmento que llega con `DONE`. Si el resultado trae texto y el turno carece de deltas, orch emite un `message_completed`. En ambos casos `final_text` contiene el `result.response` consolidado. Los deltas tienen un límite acumulado de 4 MiB.
+Los mensajes completos son contenido de conversación; `turn_completed.final_text` consolida el resultado y no es otro mensaje para agregar al historial. El runner headless de agy emite `text_delta` con el índice del paso como `message_id`, incluido el fragmento que llega con `DONE`. Si el resultado trae texto y el turno carece de deltas, orch emite un `message_completed`. En ambos casos `final_text` contiene el `result.response` consolidado. Los deltas tienen un límite acumulado de 4 MiB. En la TUI, ACP normaliza los fragmentos de respuesta y la actividad de herramientas. El proceso se inicia por turno y reanuda la conversación identificada por ACP.
 
 El runner confirma fin de protocolo, identidad de la conversación y exit code 0 antes de emitir `turn_completed`. Emite un único resultado terminal por turno aceptado. La CLI además verifica las respuestas del smoke test: un turno del proveedor puede completarse correctamente pero fallar la comprobación de `OK` o del marcador, en cuyo caso la CLI sale con error.
 
@@ -152,7 +154,7 @@ El parser Codex de 1B se centra en conversación, mensajes completos y cierre de
 | 1A, Codex 0.172.0 (2026-11-25) | Dos turnos reales con mismo `thread_id`, marcador recuperado y exit code 0. |
 | 1A-agy, agy 1.5.17 (2026-11-26) | Gemini `gemini-3.8-flash-low`: reanudación por ID y dos turnos en un proceso vivo, deltas reales y errores controlados. |
 | 1B, runner Rust (2026-11-26) | Smoke real de dos turnos con exit code 0 e ID conservado; cwd de ambos procesos comprobado mediante `/proc`. |
-| Verificación 1B | `cargo check`, ocho tests offline iniciales en el host, rustfmt y Clippy sin warnings; la suite ampliada tiene 14 tests y 94,75% de cobertura. |
+| Verificación 1B | Pasaron `cargo check`, ocho tests offline iniciales en el host, rustfmt y Clippy. |
 | 1C, runners Rust (2026-11-27) | Smoke real de dos turnos por proveedor con exit code 0, ID conservado y marcador recuperado. Se verificó el cwd de los cuatro procesos mediante `/proc`. agy confirmó `gemini-3.8-flash-low` y permisos `strict`. |
 
 Detalles y comandos directos de los proveedores: [fixtures Codex](tests/fixtures/codex-0.172.0/README.md) y [fixtures agy/Gemini](tests/fixtures/agy-1.5.17/README.md). Las capturas de 1A son históricas; las notas de ausencia de proyecto Rust describen ese momento.

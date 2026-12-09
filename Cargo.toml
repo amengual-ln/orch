@@ -18,5 +18,4 @@ tracing = "0.1"
 unicode-width = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry"] }
 
-[dev-dependencies]
 tempfile = "3"

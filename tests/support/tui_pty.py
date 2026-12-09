@@ -188,6 +188,10 @@ def flow(binary, root):
     codex, agy = root / "codex", root / "agy"
     codex.mkdir()
     agy.mkdir()
+    (agy / "PLAN.md").write_text("PLAN-LEIDO")
+    (agy / "nota.txt").touch()
+    (root / "outside.txt").write_text("FUERA-DEL-PROYECTO")
+    (agy / "LINK.md").symlink_to(root / "outside.txt")
     args = fake_provider(root)
     with Terminal(binary, root, args, env={**os.environ, "NO_COLOR": ""}) as term:
         term.expect(0, ALT_IN, "Ctrl+j salto", "Ctrl+n")
@@ -216,9 +220,13 @@ def flow(binary, root):
         term.expect(term.send(b"\t\tbeta\t\x15" + os.fsencode(agy) + b"\r"), "beta", "/agy")
         start = term.send(b"wait\r")
         active_agy = requests(agy, 1, term)[0]
-        assert not any(arg.startswith("--model=") for arg in active_agy["args"])
+        assert active_agy["model"] == "fixture-agy-default"
         assert active_agy["cwd"] == str(agy)
-        term.expect(start, "Respondiendo")
+        term.expect(start, "Permiso de agy", "Voy a leer", "y Permitir", "n Denegar")
+        screen = term.screen.text()
+        assert screen.index("Voy a leer") < screen.index("Permiso de agy")
+        assert "PgUp/PgDn" not in screen and "Mensaje" not in screen
+        term.expect(term.send(b"y"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
         frames = set()
         deadline = time.monotonic() + 3
         while len(frames) < 2 and time.monotonic() < deadline:
@@ -246,25 +254,44 @@ def flow(binary, root):
 
         (agy / "continue").touch()
         term.send(b"\x1b[1;3B")
-        term.expect(term.resize(103, 24), "beta", "RESPUESTA", "Fixture Agy (High)")
+        term.expect(term.resize(103, 24), "beta", "PLAN-LEIDO", "Fixture Agy (High)")
         assert "Respondiendo" not in term.screen.text()
         term.send(b"\x1b[200~uno\x1b[201~\x0adosx\x7f\r")
         resumed = requests(agy, 2, term)[1]
         assert resumed["prompt"] == "uno\ndos"
-        assert "--conversation=tui-agy" in resumed["args"]
+        assert resumed["resumed"]
         term.send(b"fail\r")
         requests(agy, 3, term)
         term.expect(term.resize(104, 24), "Error", "error de prueba")
         recovering = term.send(b"ir y quedar\r")
         recovered = requests(agy, 4, term)[3]
         assert recovered["prompt"] == "ir y quedar"
-        assert "--conversation=tui-agy" in recovered["args"]
+        assert recovered["resumed"]
         term.expect(recovering, "Lista · reanuda")
-        sending = term.send(b"holi\r")
-        denied = requests(agy, 5, term)[4]
-        assert "--conversation=tui-agy" in denied["args"]
-        term.expect(sending, "agy denied 1 tool action(s)", "read_file")
-        assert b"--dangerously-skip-permissions" not in term.output[sending:]
+        sending = term.send(b"permiso si\r")
+        term.expect(sending, "Permiso de agy", "Leer nota.txt", "y Permitir")
+        term.expect(term.send(b"y"), "LECTURA APROBADA", "Lista · reanuda")
+
+        sending = term.send(b"permiso no\r")
+        term.expect(sending, "Permiso de agy", "Leer nota.txt", "n Denegar")
+        term.send(b"\x1b[200~y\x1b[201~\x19")
+        term.expect(term.resize(40, 13), "PgUp/PgDn ver detalles", "y Permitir", "n Denegar")
+        term.expect(term.send(b"\x1b[6~" * 5), "FIN-DETALLES", "n Denegar")
+        term.expect(term.send(b"\x1b[5~" * 5), "Leer nota.txt", "PgUp/PgDn ver detalles")
+        term.expect(term.resize(104, 24), "Permiso de agy", "n Denegar")
+        term.expect(term.send(b"n"), "Se rechazó una solicitud", "Falló")
+
+        sending = term.send(b"permiso afuera\r")
+        term.expect(sending, "Lectura de agy denegada")
+        assert "Permiso de agy" not in term.screen.text()
+        assert b"FUERA-DEL-PROYECTO" not in term.output[sending:]
+
+        sending = term.send(b"permiso cancelar\r")
+        pending = requests(agy, 8, term)[7]
+        term.expect(sending, "Permiso de agy")
+        term.expect(term.send(b"\x1b"), "Turno cancelado")
+        stopped(pending["pid"])
+        assert "Permiso de agy" not in term.screen.text()
 
         term.expect(term.resize(40, 13), "Alt+q", "beta")
         term.expect(term.resize(10, 4), "Terminal p")

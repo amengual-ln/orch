@@ -115,24 +115,26 @@ impl Create {
         }
     }
 
-    fn runner(&self, options: &Options) -> Runner {
+    fn runner(&self, options: &Options) -> Result<Runner> {
         let model = self.fields[0].trim();
         let model = (!model.is_empty()).then(|| model.to_owned());
         let cwd = PathBuf::from(&self.fields[2]);
         if self.agy {
-            Runner::Agy(Agy {
-                executable: options.agy.clone(),
-                cwd,
-                timeout: options.timeout,
-                model,
-            })
+            Ok(Runner::InteractiveAgy(orch::session::InteractiveAgy::new(
+                Agy {
+                    executable: options.agy.clone(),
+                    cwd,
+                    timeout: options.timeout,
+                    model,
+                },
+            )?))
         } else {
-            Runner::Codex(Codex {
+            Ok(Runner::Codex(Codex {
                 executable: options.codex.clone(),
                 cwd,
                 timeout: options.timeout,
                 model,
-            })
+            }))
         }
     }
 }
@@ -148,6 +150,9 @@ struct Conversation {
     draft: String,
     pending: Option<Submission>,
     notice: String,
+    shown_permission: Option<orch::session::Permission>,
+    permission_scroll: u16,
+    permission_page: u16,
     offset: Option<usize>,
     scroll_request: isize,
     width: u16,
@@ -165,6 +170,9 @@ impl Conversation {
             draft: String::new(),
             pending: None,
             notice: String::new(),
+            shown_permission: None,
+            permission_scroll: 0,
+            permission_page: 0,
             offset: None,
             scroll_request: 0,
             width: 0,
@@ -175,9 +183,9 @@ impl Conversation {
         }
     }
 
-    async fn refresh(&mut self, options: &Options, cancel: &watch::Receiver<bool>) -> bool {
+    async fn refresh(&mut self) -> bool {
         let updated = self.session.take_update();
-        let model_updated = self.model.refresh(&self.session, options, cancel).await;
+        let model_updated = self.model.refresh(&self.session).await;
         if updated {
             self.transcript_dirty = true;
         }
@@ -223,6 +231,17 @@ impl Conversation {
         });
     }
 
+    fn cancel(&self) {
+        if self.session.inspect(|s| s.status) == Status::Running {
+            let session = self.session.clone();
+            tokio::spawn(async move {
+                if let Err(error) = session.cancel().await {
+                    tracing::warn!(%error, "could not request turn cancellation");
+                }
+            });
+        }
+    }
+
     fn is_waiting(&self) -> bool {
         self.pending.is_some()
             || self
@@ -259,9 +278,9 @@ impl App {
                 Some(KeyCode::Esc) => self.create = None,
                 Some(KeyCode::Tab | KeyCode::Down) => create.field = (create.field + 1) % 4,
                 Some(KeyCode::BackTab | KeyCode::Up) => create.field = (create.field + 3) % 4,
-                Some(KeyCode::Enter) => match self
-                    .sessions
-                    .create(&create.fields[1], create.runner(&self.options))
+                Some(KeyCode::Enter) => match create
+                    .runner(&self.options)
+                    .and_then(|runner| self.sessions.create(&create.fields[1], runner))
                 {
                     Ok(session) => {
                         self.selected = self.views.len();
@@ -281,7 +300,12 @@ impl App {
             }
             return true;
         }
-        if key.is_some_and(|key| control(key, 'n')) {
+        if key.is_some_and(|key| control(key, 'n'))
+            && self
+                .views
+                .get(self.selected)
+                .is_none_or(|view| view.session.permission().is_none())
+        {
             self.create = Some(Create::new(&self.options.cwd));
             return true;
         }
@@ -290,23 +314,44 @@ impl App {
         };
         match key {
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Down => {
+                active.shown_permission = None;
                 self.selected = (self.selected + 1) % self.views.len();
             }
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Up => {
+                active.shown_permission = None;
                 self.selected = (self.selected + self.views.len() - 1) % self.views.len();
+            }
+            _ if active.shown_permission.is_some() || active.session.permission().is_some() => {
+                match key {
+                    Some(KeyEvent {
+                        code: KeyCode::Char(letter @ ('y' | 'n')),
+                        modifiers: KeyModifiers::NONE,
+                        kind: KeyEventKind::Press,
+                        ..
+                    }) => {
+                        if let Some(permission) = &active.shown_permission {
+                            permission.answer(letter == 'y');
+                        }
+                    }
+                    Some(key) if key.code == KeyCode::PageDown => {
+                        active.permission_scroll = active
+                            .permission_scroll
+                            .saturating_add(active.permission_page);
+                    }
+                    Some(key) if key.code == KeyCode::PageUp => {
+                        active.permission_scroll = active
+                            .permission_scroll
+                            .saturating_sub(active.permission_page);
+                    }
+                    Some(key) if key.code == KeyCode::Esc => active.cancel(),
+                    _ => {}
+                }
             }
             Some(key) if key.code == KeyCode::PageDown => active.scroll_request += 1,
             Some(key) if key.code == KeyCode::PageUp => active.scroll_request -= 1,
             Some(key) if key.code == KeyCode::Enter && key.modifiers.is_empty() => active.submit(),
             Some(key) if key.code == KeyCode::Esc => {
-                if active.session.inspect(|s| s.status) == Status::Running {
-                    let session = active.session.clone();
-                    tokio::spawn(async move {
-                        if let Err(error) = session.cancel().await {
-                            tracing::warn!(%error, "could not request turn cancellation");
-                        }
-                    });
-                }
+                active.cancel();
             }
             _ => edit(&mut active.draft, input, true),
         }
@@ -380,7 +425,6 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     let mut ticks = time::interval(Duration::from_millis(40));
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let started = time::Instant::now();
-    let (stop_models, model_cancel) = watch::channel(false);
     let result = async {
         let mut dirty = true;
         loop {
@@ -389,7 +433,7 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                 _ = ticks.tick() => {}
             }
             for conversation in &mut app.views {
-                dirty |= conversation.refresh(&app.options, &model_cancel).await;
+                dirty |= conversation.refresh().await;
             }
             for _ in 0..32 {
                 // The Unix poll backend preserves keyboard readiness alongside SIGWINCH.
@@ -420,10 +464,9 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     .await;
     drop(terminal);
     drop(restore);
-    stop_models.send_replace(true);
     let shutdown = app.sessions.shutdown().await;
     for view in &mut app.views {
-        view.model.shutdown(view.session.provider()).await;
+        view.model.shutdown();
     }
     shutdown?;
     result

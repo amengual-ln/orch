@@ -6,19 +6,137 @@ import sys
 import time
 
 args = sys.argv[1:]
-agy = "--output-format" in args
 model = next((arg.split("=", 1)[1] for arg in args if arg.startswith("--model=")), None)
-prompt = args[-1].removeprefix("--print=") if agy else args[-1]
-if agy and prompt == "/model":
-    assert "--conversation=tui-agy" in args
-    print(json.dumps({"event": "command_result", "command": {
-        "name": "model", "data": {"id": "fixture-agy-default", "label": "Fixture Agy (High)"},
-    }}), flush=True)
-    print(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}), flush=True)
+
+
+def event(**payload):
+    print(json.dumps(payload), flush=True)
+
+
+def record(prompt, **extra):
+    with Path("requests").open("a") as stream:
+        stream.write(json.dumps({
+            "args": args, "prompt": prompt, "cwd": os.getcwd(), "pid": os.getpid(), **extra,
+        }) + "\n")
+
+
+def wait_for_release():
+    deadline = time.monotonic() + 25
+    while not Path("continue").exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+
+
+def acp():
+    assert args[:3] == ["acp", "--sandbox", "--gemini-dir"] and len(args) == 4
+    settings = json.loads((Path(args[3]) / "antigravity-cli/settings.json").read_text())
+    assert settings["toolPermission"] == "strict"
+    assert settings["allowNonWorkspaceAccess"] is False
+    assert "allow" not in settings.get("permissions", {})
+    assert Path(args[3]).stat().st_mode & 0o077 == 0
+    session = "tui-agy"
+    selected = "fixture-agy-default"
+    resumed = False
+
+    def receive():
+        return json.loads(sys.stdin.readline())
+
+    def reply(request, **payload):
+        event(jsonrpc="2.0", id=request["id"], **payload)
+
+    def update(event_type, **fields):
+        event(jsonrpc="2.0", method="session/update", params={
+            "sessionId": session, "update": {"sessionUpdate": event_type, **fields},
+        })
+
+    def ask(tool):
+        event(jsonrpc="2.0", id="approve-1", method="session/request_permission", params={
+            "sessionId": session, "toolCall": tool, "options": [
+                {"kind": "allow_always", "optionId": "persistent"},
+                {"kind": "allow_once", "optionId": "once"},
+                {"kind": "reject_once", "optionId": "reject"},
+            ],
+        })
+        response = receive()
+        assert response["jsonrpc"] == "2.0" and response["id"] == "approve-1"
+        assert response["result"]["outcome"]["outcome"] == "selected"
+        return response["result"]["outcome"]["optionId"]
+
+    def model_config():
+        return [{"id": "model", "currentValue": selected,
+                 "options": [{"value": selected, "name": "Fixture Agy (High)"}]}]
+
+    initial = receive()
+    assert initial["method"] == "initialize" and initial["params"]["protocolVersion"] == 1
+    reply(initial, result={"protocolVersion": 1})
+    request = receive()
+    assert request["params"]["cwd"] == os.getcwd()
+    assert request["params"]["mcpServers"] == []
+    if request["method"] == "session/resume":
+        assert request["params"]["sessionId"] == session
+        resumed = True
+        reply(request, result={"configOptions": model_config()})
+    else:
+        assert request["method"] == "session/new"
+        reply(request, result={"sessionId": session, "configOptions": model_config()})
+    request = receive()
+    assert request["method"] == "session/set_mode"
+    assert request["params"] == {"sessionId": session, "modeId": "default"}
+    reply(request, result={})
+
+    request = receive()
+    if request["method"] == "session/set_config_option":
+        assert request["params"]["configId"] == "model"
+        selected = request["params"]["value"]
+        reply(request, result={"configOptions": model_config()})
+        request = receive()
+    assert request["method"] == "session/prompt"
+    assert request["params"]["sessionId"] == session
+    prompt = request["params"]["prompt"][0]["text"]
+    record(prompt, resumed=resumed, model=selected)
+    if prompt == "wait":
+        update("agent_message_chunk", content={"type": "text", "text": "Voy a leer"})
+        tool = {
+            "toolCallId": "read-1", "name": "read_file", "kind": "read", "title": "Leer PLAN.md",
+            "locations": [{"path": str(Path.cwd() / "PLAN.md")}],
+        }
+        update("tool_call", **tool, status="in_progress")
+        assert ask(tool) == "once"
+        wait_for_release()
+        update("tool_call_update", toolCallId="read-1", status="completed")
+    elif prompt == "fail":
+        reply(request, error={"code": -32603, "message": "error de prueba"})
+        return
+    elif prompt.startswith("permiso"):
+        name = "LINK.md" if prompt == "permiso afuera" else "nota.txt"
+        tool = {"toolCallId": "approval-1", "title": f"Leer {name}", "kind": "read",
+                "name": "read_file", "locations": [{"path": str(Path.cwd() / name)}]}
+        if prompt == "permiso no":
+            tool["rawInput"] = {"detalle": "x" * 42 + "FIN-DETALLES"}
+        update("tool_call", **tool, status="pending")
+        expected = "once" if prompt == "permiso si" else "reject"
+        assert ask(tool) == expected
+        update("tool_call_update", toolCallId="approval-1",
+               status="completed" if expected == "once" else "failed")
+        if expected == "once":
+            update("agent_message_chunk", content={"type": "text", "text": "LECTURA APROBADA"})
+        reply(request, result={"stopReason": "end_turn"})
+        return
+    if prompt == "wait":
+        response = Path("PLAN.md").read_text()
+    else:
+        response = "RESPUESTA"
+    for delta in (response[:4], response[4:]):
+        update("agent_message_chunk", content={"type": "text", "text": delta})
+    reply(request, result={"stopReason": "end_turn"})
+
+
+if args[:1] == ["acp"]:
+    acp()
     sys.exit(0)
 
-conversation = "tui-agy" if agy else "tui-codex"
-if not agy and (codex_home := os.environ.get("ORCH_FAKE_CODEX_HOME")):
+prompt = args[-1]
+conversation = "tui-codex"
+if codex_home := os.environ.get("ORCH_FAKE_CODEX_HOME"):
     conversation = "00000000-0000-4000-8000-000000000903"
     rollout = Path(codex_home) / "sessions" / "2026" / "11" / "28" / f"rollout-fixture-{conversation}.jsonl"
     rollout.parent.mkdir(parents=True, exist_ok=True)
@@ -27,50 +145,15 @@ if not agy and (codex_home := os.environ.get("ORCH_FAKE_CODEX_HOME")):
             "type": "turn_context", "payload": {"model": model or "gpt-fixture-sol", "effort": "medium"},
         }) + "\n")
 
-def event(**payload):
-    print(json.dumps(payload), flush=True)
-
-
-with Path("requests").open("a") as record:
-    record.write(json.dumps({"args": args, "prompt": prompt, "cwd": os.getcwd(), "pid": os.getpid()}) + "\n")
-
-if agy:
-    details = {"cwd": os.getcwd(), "permission_mode": "strict"}
-    if model is not None:
-        details["model"] = model
-    event(event="init", conversation_id=conversation, init=details)
-else:
-    event(type="thread.started", thread_id=conversation)
-    event(type="turn.started")
-
+record(prompt)
+event(type="thread.started", thread_id=conversation)
+event(type="turn.started")
 if prompt == "wait":
-    deadline = time.monotonic() + 25
-    while not Path("continue").exists() and time.monotonic() < deadline:
-        time.sleep(.02)
-elif agy and prompt == "holi":
-    print("synthetic stderr suggests --dangerously-skip-permissions", file=sys.stderr)
-    event(event="result", result={
-        "conversation_id": conversation,
-        "status": "SUCCESS",
-        "response": "",
-        "denied_actions": [{"action": "read_file", "display_name": "ReadFile"}],
-    })
-    sys.exit(0)
+    wait_for_release()
 elif prompt == "fail":
-    if agy:
-        event(event="result", result={"status": "ERROR", "error": "error de prueba"})
-    else:
-        event(type="error", message="error de prueba")
-    sys.exit(1 if agy else 0)
+    event(type="error", message="error de prueba")
+    sys.exit(0)
 
 text = "\n".join(f"LINE-{i:02}" for i in range(50)) if prompt == "long" else "RESPUESTA"
-if agy:
-    for delta in ("RESP", "UESTA"):
-        event(event="step_update", step_update={
-            "step_type": "agent_response", "step_index": 0, "text_delta": delta,
-            "conversation_id": conversation,
-        })
-    event(event="result", result={"status": "SUCCESS", "response": text, "conversation_id": conversation})
-else:
-    event(type="item.completed", item={"type": "agent_message", "id": "m", "text": text})
-    event(type="turn.completed")
+event(type="item.completed", item={"type": "agent_message", "id": "m", "text": text})
+event(type="turn.completed")

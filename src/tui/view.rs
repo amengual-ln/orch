@@ -10,7 +10,7 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use orch::{
-    events::AgentEvent,
+    events::{ActivityStatus, AgentEvent},
     session::{Provider, Status, Turn},
 };
 
@@ -24,6 +24,9 @@ pub(super) const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴',
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
     if area.width < 12 || area.height < 6 {
+        if let Some(view) = app.views.get_mut(app.selected) {
+            view.shown_permission = None;
+        }
         frame.render_widget(Paragraph::new("Terminal pequeña"), area);
         return;
     }
@@ -43,9 +46,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         .iter()
         .map(|view| {
             let status = view.session.inspect(|s| s.status);
+            let icon = if view.session.permission().is_some() {
+                "?"
+            } else {
+                indicator(status)
+            };
             ListItem::new(format!(
                 "{} {}",
-                indicator(status),
+                icon,
                 sidebar_alias(
                     view.session.alias(),
                     sessions.width.saturating_sub(6).into()
@@ -94,6 +102,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             shared_cwd,
             SPINNER[app.spinner],
         );
+        if app.create.is_none() && view.session.permission().is_some() {
+            status = "Esc cancelar turno · Alt+↑/↓ cambiar".to_owned();
+        }
         if !view.notice.is_empty() {
             status = format!("{} · {}", visible(&view.notice), status);
         }
@@ -110,6 +121,35 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if let Some(create) = &app.create {
         draw_create(frame, area, create);
     }
+}
+
+fn draw_permission(
+    frame: &mut Frame,
+    area: Rect,
+    view: &mut Conversation,
+    description: Vec<String>,
+) {
+    let accent = Style::default().fg(Color::Yellow);
+    let block = Block::bordered()
+        .border_style(accent)
+        .title(Line::styled(" Permiso de agy ", accent.bold()));
+    let inside = block.inner(area);
+    let clipped = description.len() >= usize::from(inside.height);
+    view.permission_page = inside.height - 1 - u16::from(clipped);
+    let rows = usize::from(view.permission_page);
+    let offset = usize::from(view.permission_scroll).min(description.len().saturating_sub(rows));
+    view.permission_scroll = offset as u16;
+    let mut text: Vec<_> = description
+        .into_iter()
+        .skip(offset)
+        .take(rows)
+        .map(Line::from)
+        .collect();
+    if clipped {
+        text.push(Line::from("PgUp/PgDn ver detalles"));
+    }
+    text.push(Line::styled("y Permitir · n Denegar", accent.bold()));
+    frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
 fn sidebar_alias(alias: &str, width: usize) -> String {
@@ -155,10 +195,40 @@ fn draw_active(
     shared_cwd: bool,
     spinner: char,
 ) {
+    let permission = editing.then(|| view.session.permission()).flatten();
+    if view
+        .shown_permission
+        .as_ref()
+        .zip(permission.as_ref())
+        .is_none_or(|(shown, pending)| !shown.same_request(pending))
+    {
+        view.permission_scroll = 0;
+    }
+    if permission.is_some() && (area.width < 24 || area.height < 6) {
+        view.shown_permission = None;
+        frame.render_widget(
+            Paragraph::new("Ampliá la terminal para ver el permiso").wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+    view.shown_permission = permission;
+    let description = view
+        .shown_permission
+        .as_ref()
+        .map(|request| wrap(&request.description, usize::from(area.width - 2)));
+    let input_height = description.as_ref().map_or_else(
+        || if area.height > 10 { 4 } else { 3 },
+        |lines| (lines.len() + 3).min(usize::from((area.height / 2).max(5))) as u16,
+    );
     let [detail, history, input] = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(if description.is_some() {
+            area.height.saturating_sub(input_height + 3).min(2)
+        } else {
+            2
+        }),
         Constraint::Min(1),
-        Constraint::Length(if area.height > 10 { 4 } else { 3 }),
+        Constraint::Length(input_height),
     ])
     .areas(area);
     let (provider, model) = match view.session.provider() {
@@ -252,6 +322,10 @@ fn draw_active(
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines).block(block), history);
 
+    if let Some(description) = description {
+        draw_permission(frame, input, view, description);
+        return;
+    }
     let prompt = Block::bordered().title(" Mensaje ");
     let inside = prompt.inner(input);
     let lines = wrap(&view.draft, usize::from(inside.width.max(1)));
@@ -285,21 +359,31 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
             style,
         )
     }));
-    let mut messages = Vec::<String>::new();
+    let mut messages = Vec::<(String, Option<ActivityStatus>)>::new();
     let mut indices = HashMap::new();
     for event in &turn.events {
         match event {
             AgentEvent::TextDelta { message_id, text }
             | AgentEvent::MessageCompleted { message_id, text } => {
-                let index = *indices.entry(message_id).or_insert_with(|| {
-                    messages.push(String::new());
+                let index = *indices.entry((false, message_id)).or_insert_with(|| {
+                    messages.push((String::new(), None));
                     messages.len() - 1
                 });
-                let message = &mut messages[index];
+                let message = &mut messages[index].0;
                 if matches!(event, AgentEvent::MessageCompleted { .. }) {
                     message.clear();
                 }
                 message.push_str(text);
+            }
+            AgentEvent::Activity { id, label, status } => {
+                let index = *indices.entry((true, id)).or_insert_with(|| {
+                    messages.push(("Herramienta".to_owned(), None));
+                    messages.len() - 1
+                });
+                if !label.is_empty() {
+                    messages[index].0.clone_from(label);
+                }
+                messages[index].1 = Some(*status);
             }
             _ => {}
         }
@@ -317,11 +401,26 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     {
         lines.push(Line::default());
     }
-    for message in &messages {
+    let has_text = messages.iter().any(|(_, status)| status.is_none());
+    for (message, status) in &messages {
+        let (text, style) = match status {
+            Some(ActivityStatus::Running) => (
+                format!("› {message} · En curso"),
+                Style::default().fg(ACCENT),
+            ),
+            Some(ActivityStatus::Completed) => {
+                (format!("✓ {message}"), Style::default().fg(ACCENT))
+            }
+            Some(ActivityStatus::Failed) => (
+                format!("! {message} · Falló"),
+                Style::default().fg(Color::Yellow),
+            ),
+            None => (message.trim_end_matches('\n').to_owned(), Style::default()),
+        };
         lines.extend(
-            wrap(message.trim_end_matches('\n'), width)
+            wrap(&text, width)
                 .into_iter()
-                .map(Line::from),
+                .map(|line| Line::styled(line, style)),
         );
     }
     match terminal {
@@ -335,9 +434,7 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
         Some(AgentEvent::TurnCancelled) => {
             lines.push(Line::styled("Turno cancelado", Color::Yellow))
         }
-        Some(AgentEvent::TurnCompleted { final_text })
-            if messages.is_empty() && !final_text.is_empty() =>
-        {
+        Some(AgentEvent::TurnCompleted { final_text }) if !has_text && !final_text.is_empty() => {
             lines.extend(
                 wrap(final_text.trim_end_matches('\n'), width)
                     .into_iter()
