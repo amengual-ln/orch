@@ -42,3 +42,8 @@ async fn external_signal_restores_terminal() {
 async fn enhanced_keyboard_handles_shift_enter_and_restores_the_protocol() {
     pty("enhanced_keyboard").await;
 }
+
+#[tokio::test]
+async fn scroll_is_scoped_to_history_and_arrows_edit_the_draft() {
+    pty("chat_input").await;
+}

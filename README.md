@@ -32,6 +32,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | Tecla | Acción |
 | --- | --- |
 | `Enter` | Enviar el mensaje. Si la sesión está ocupada, el borrador se conserva |
+| `←` / `→` / `↑` / `↓` | Mover el cursor dentro del borrador |
 | `Shift+Enter` o `Ctrl+j` | Insertar un salto de línea |
 | `Alt+↑` / `Alt+↓` | Cambiar de sesión y conservar el borrador y el scroll |
 | `PgUp` / `PgDn` | Desplazar el historial |
@@ -40,6 +41,8 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
+
+El gesto de desplazamiento del trackpad o la rueda mueve el historial cuando el puntero está sobre la conversación. Para seleccionar texto con el mouse, muchas terminales permiten mantener `Shift` mientras arrastrás.
 
 El encabezado muestra el modelo solicitado o informado por el proveedor. Codex registra el modelo y, cuando está disponible, el esfuerzo en los metadatos locales del turno. En agy, Orch muestra el modelo informado por ACP durante el turno.
 

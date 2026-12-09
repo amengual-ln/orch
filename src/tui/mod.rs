@@ -1,3 +1,4 @@
+mod draft;
 mod model;
 mod view;
 
@@ -11,9 +12,9 @@ use anyhow::{Result, ensure};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
-        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-        KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseEvent,
+        MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -26,7 +27,12 @@ use orch::{
     codex::Codex,
     session::{CommandError, Runner, Session, Sessions, Status},
 };
-use ratatui::{Terminal, backend::CrosstermBackend, text::Line};
+use ratatui::{
+    Terminal,
+    backend::CrosstermBackend,
+    layout::{Position, Rect},
+    text::Line,
+};
 use tokio::{sync::watch, task::JoinHandle, time};
 
 pub struct Options {
@@ -54,7 +60,8 @@ impl RestoreTerminal {
             io::stdout(),
             EnterAlternateScreen,
             Hide,
-            EnableBracketedPaste
+            EnableBracketedPaste,
+            EnableMouseCapture
         )?;
         Ok(restore)
     }
@@ -86,6 +93,7 @@ impl Drop for RestoreTerminal {
         }
         if let Err(error) = execute!(
             io::stdout(),
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             Show
@@ -141,13 +149,14 @@ impl Create {
 
 struct Submission {
     prompt: String,
+    cursor: usize,
     task: JoinHandle<Result<u64, CommandError>>,
 }
 
 struct Conversation {
     session: Session,
     model: model::Model,
-    draft: String,
+    draft: draft::Draft,
     pending: Option<Submission>,
     notice: String,
     shown_permission: Option<orch::session::Permission>,
@@ -155,6 +164,7 @@ struct Conversation {
     permission_page: u16,
     offset: Option<usize>,
     scroll_request: isize,
+    history_area: Rect,
     width: u16,
     transcript_dirty: bool,
     completed_turns: usize,
@@ -167,7 +177,7 @@ impl Conversation {
         Self {
             session,
             model: model::Model::default(),
-            draft: String::new(),
+            draft: draft::Draft::default(),
             pending: None,
             notice: String::new(),
             shown_permission: None,
@@ -175,6 +185,7 @@ impl Conversation {
             permission_page: 0,
             offset: None,
             scroll_request: 0,
+            history_area: Rect::default(),
             width: 0,
             transcript: Vec::new(),
             transcript_dirty: true,
@@ -193,25 +204,25 @@ impl Conversation {
             .pending
             .as_ref()
             .is_some_and(|submission| submission.task.is_finished())
-            && let Some(Submission { mut prompt, task }) = self.pending.take()
+            && let Some(Submission {
+                prompt,
+                cursor,
+                task,
+            }) = self.pending.take()
         {
             self.notice = match task.await {
                 Ok(Ok(_)) => return true,
                 Ok(Err(error)) => error.to_string(),
                 Err(error) => error.to_string(),
             };
-            if !self.draft.is_empty() {
-                prompt.push('\n');
-                prompt.push_str(&self.draft);
-            }
-            self.draft = prompt;
+            self.draft.restore(prompt, cursor);
             return true;
         }
         updated || model_updated
     }
 
     fn submit(&mut self) {
-        if self.pending.is_some() || self.draft.trim().is_empty() {
+        if self.pending.is_some() || self.draft.text.trim().is_empty() {
             return;
         }
         if self
@@ -223,10 +234,11 @@ impl Conversation {
         }
         self.notice.clear();
         let session = self.session.clone();
-        let prompt = std::mem::take(&mut self.draft);
+        let (prompt, cursor) = self.draft.take();
         let sent = prompt.clone();
         self.pending = Some(Submission {
             prompt,
+            cursor,
             task: tokio::spawn(async move { session.send_turn(sent).await }),
         });
     }
@@ -260,6 +272,24 @@ struct App {
 }
 
 impl App {
+    fn scroll_history(&mut self, mouse: MouseEvent) -> bool {
+        let lines = match mouse.kind {
+            MouseEventKind::ScrollUp => -3,
+            MouseEventKind::ScrollDown => 3,
+            _ => return false,
+        };
+        if self.create.is_none()
+            && let Some(active) = self.views.get_mut(self.selected)
+            && active
+                .history_area
+                .contains(Position::new(mouse.column, mouse.row))
+        {
+            active.scroll_request = active.scroll_request.saturating_add(lines);
+            return true;
+        }
+        false
+    }
+
     fn handle(&mut self, input: Event) -> bool {
         let key = match &input {
             Event::Key(key) if key.kind != KeyEventKind::Release => Some(*key),
@@ -293,7 +323,9 @@ impl App {
                 }
                 _ => {
                     if let Some(field) = create.field.checked_sub(1) {
-                        edit(&mut create.fields[field], input, false);
+                        let value = &mut create.fields[field];
+                        let mut cursor = value.len();
+                        draft::edit(value, &mut cursor, input, false);
                     }
                 }
             }
@@ -314,10 +346,12 @@ impl App {
         match key {
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Down => {
                 active.shown_permission = None;
+                active.history_area = Rect::default();
                 self.selected = (self.selected + 1) % self.views.len();
             }
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Up => {
                 active.shown_permission = None;
+                active.history_area = Rect::default();
                 self.selected = (self.selected + self.views.len() - 1) % self.views.len();
             }
             _ if active.shown_permission.is_some() || active.session.permission().is_some() => {
@@ -346,13 +380,21 @@ impl App {
                     _ => {}
                 }
             }
-            Some(key) if key.code == KeyCode::PageDown => active.scroll_request += 1,
-            Some(key) if key.code == KeyCode::PageUp => active.scroll_request -= 1,
+            Some(key) if matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) => {
+                let page =
+                    isize::try_from((active.history_area.height.saturating_sub(2) / 2).max(1))
+                        .unwrap_or(1);
+                active.scroll_request = if key.code == KeyCode::PageUp {
+                    active.scroll_request.saturating_sub(page)
+                } else {
+                    active.scroll_request.saturating_add(page)
+                };
+            }
             Some(key) if key.code == KeyCode::Enter && key.modifiers.is_empty() => active.submit(),
             Some(key) if key.code == KeyCode::Esc => {
                 active.cancel();
             }
-            _ => edit(&mut active.draft, input, true),
+            _ => active.draft.handle(input),
         }
         true
     }
@@ -360,43 +402,6 @@ impl App {
 
 fn control(key: KeyEvent, letter: char) -> bool {
     key.code == KeyCode::Char(letter) && key.modifiers.contains(KeyModifiers::CONTROL)
-}
-
-fn edit(value: &mut String, event: Event, multiline: bool) {
-    let suffix = match event {
-        Event::Key(key) if control(key, 'u') => {
-            value.clear();
-            return;
-        }
-        Event::Key(key)
-            if multiline
-                && (control(key, 'j')
-                    || (key.code == KeyCode::Enter && key.modifiers == KeyModifiers::SHIFT)) =>
-        {
-            "\n".into()
-        }
-        Event::Key(key) if key.code == KeyCode::Backspace => {
-            value.pop();
-            return;
-        }
-        Event::Key(KeyEvent {
-            code: KeyCode::Char(ch),
-            modifiers,
-            ..
-        }) if !ch.is_control()
-            && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            ch.to_string()
-        }
-        Event::Paste(text) => text
-            .chars()
-            .filter(|ch| !ch.is_control() || (multiline && *ch == '\n'))
-            .collect(),
-        _ => return,
-    };
-    if value.len() + suffix.len() <= 64 * 1024 {
-        value.push_str(&suffix);
-    }
 }
 
 pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<bool> {
@@ -438,8 +443,12 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                 if !event::poll(Duration::from_millis(1))? {
                     break;
                 }
-                dirty = true;
                 let input = event::read()?;
+                if let Event::Mouse(mouse) = input {
+                    dirty |= app.scroll_history(mouse);
+                    continue;
+                }
+                dirty = true;
                 if matches!(&input, Event::Key(key) if key.kind != KeyEventKind::Release && control(*key, 'c')) {
                     return Ok(true);
                 }

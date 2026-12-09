@@ -44,6 +44,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     if area.width < 12 || area.height < 6 {
         if let Some(view) = app.views.get_mut(app.selected) {
             view.shown_permission = None;
+            view.history_area = Rect::default();
         }
         frame.render_widget(Paragraph::new("Terminal pequeña"), area);
         return;
@@ -219,6 +220,7 @@ fn draw_active(
     shared_cwd: bool,
     spinner: char,
 ) {
+    view.history_area = Rect::default();
     let permission = editing.then(|| view.session.permission()).flatten();
     if view
         .shown_permission
@@ -255,6 +257,7 @@ fn draw_active(
         Constraint::Length(input_height),
     ])
     .areas(area);
+    view.history_area = history;
     let (provider, model) = match view.session.provider() {
         Provider::Codex { model } => ("Codex", model),
         Provider::Agy { model } => ("agy", model),
@@ -345,12 +348,9 @@ fn draw_active(
     let bottom = view.transcript.len().saturating_sub(height);
     let mut offset = view.offset.unwrap_or(bottom).min(bottom);
     if view.scroll_request != 0 {
-        let page = (height / 2).max(1) * view.scroll_request.unsigned_abs();
-        offset = if view.scroll_request < 0 {
-            offset.saturating_sub(page)
-        } else {
-            (offset + page).min(bottom)
-        };
+        offset = offset
+            .saturating_add_signed(view.scroll_request)
+            .min(bottom);
         view.offset = (offset < bottom).then_some(offset);
         view.scroll_request = 0;
     } else if let Some(saved) = &mut view.offset {
@@ -380,15 +380,14 @@ fn draw_active(
     let prompt = panel("Mensaje", Style::default(), Padding::new(2, 2, 0, 1))
         .style(surface(PANEL_BACKGROUND));
     let inside = prompt.inner(input);
-    let lines = wrap(&view.draft, usize::from(inside.width.max(1)));
-    let end = lines.len().saturating_sub(usize::from(inside.height));
-    let last_width = lines
-        .last()
-        .map_or(0, |line| UnicodeWidthStr::width(line.as_str()));
-    let lines: Vec<Line<'static>> = lines.into_iter().skip(end).map(Line::from).collect();
+    let (lines, column, row) = view.draft.visible(
+        usize::from(inside.width.max(1)),
+        usize::from(inside.height.max(1)),
+    );
+    let lines: Vec<_> = lines.into_iter().map(Line::from).collect();
     if editing && inside.width > 0 && inside.height > 0 {
-        let column = (last_width as u16).min(inside.width - 1);
-        let row = (lines.len().saturating_sub(1) as u16).min(inside.height - 1);
+        let column = column.min(usize::from(inside.width - 1)) as u16;
+        let row = row as u16;
         frame.set_cursor_position((inside.x + column, inside.y + row));
     }
     frame.render_widget(Paragraph::new(lines).block(prompt), input);

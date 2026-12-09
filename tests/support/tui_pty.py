@@ -135,6 +135,7 @@ class Terminal:
         self.read(.03)
         assert ALT_IN in self.output and ALT_OUT in self.output, bytes(self.output)[-1000:]
         assert b"\x1b[?2004h" in self.output and b"\x1b[?2004l" in self.output
+        assert self.output.index(b"\x1b[?1006h") < self.output.index(b"\x1b[?1006l") < self.output.index(ALT_OUT)
         assert termios.tcgetattr(self.slave) == self.original
         if self.enhanced:
             assert self.output.index(KEYBOARD_PUSH) < self.output.index(KEYBOARD_POP) < self.output.index(ALT_OUT)
@@ -335,6 +336,42 @@ def enhanced_keyboard(binary, root):
         assert submitted["prompt"] == "!é\nqx"
         term.expect(0, "RESPUESTA", "gpt-fixture-sol medium", b"\x1b[7m")
         term.send(b"\x1b[113;3u")
+        term.finish(0)
+
+
+def chat_input(binary, root):
+    with Terminal(binary, root, fake_provider(root)) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e"), "Nueva sesión")
+        term.expect(term.send(b"\r"), "Mensaje")
+        term.expect(term.send(b"long\r"), "LINE-49")
+        def up(column, row):
+            return f"\x1b[<64;{column};{row}M".encode()
+
+        down = b"\x1b[<65;46;10M"
+        # Editing forces a frame after wheels over the sidebar and composer.
+        term.expect(term.send((up(5, 10) + up(46, 22)) * 16 + b"outside"), "outside")
+        assert "LINE-49" in term.screen.text() and "PgDn bajar" not in term.screen.text()
+        term.expect(term.send(up(46, 10) * 24), "LINE-00", "PgDn bajar")
+        term.expect(term.send(down * 24), "LINE-49")
+        assert "PgDn bajar" not in term.screen.text()
+
+        # Edit multibyte text in the middle, then move between visible rows.
+        mark = term.send(b"\x15" + "aéc\n123\n789".encode())
+        term.expect(mark, "123", "789")
+        term.expect(term.send(b"\x1b[D\x1b[A\x1b[A\x7fB"), "aBc")
+        line = term.screen.text().splitlines()[term.screen.row - 1]
+        assert line[term.screen.column - 1:].startswith("c"), (term.screen.row, term.screen.column, line)
+        term.send(b"\x1b[B\x1b[D\x1b[3~Z\x1b[C\r")
+        assert requests(root, 2, term)[1]["prompt"] == "aBc\n1Z3\n789"
+        term.expect(mark, "RESPUESTA")
+
+        term.expect(term.resize(40, 13), "Mensaje")
+        wrapped = b"A" * 36 + b"ab"
+        term.expect(term.send(wrapped), "ab")
+        term.send(b"\x1b[AX\r")
+        assert requests(root, 3, term)[2]["prompt"] == "AAX" + "A" * 34 + "ab"
+        term.send(b"\x1bq")
         term.finish(0)
 
 
