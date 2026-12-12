@@ -39,6 +39,11 @@ async fn external_signal_restores_terminal() {
 }
 
 #[tokio::test]
+async fn provider_progress_renews_the_inactivity_deadline() {
+    pty("progress").await;
+}
+
+#[tokio::test]
 async fn enhanced_keyboard_handles_shift_enter_and_restores_the_protocol() {
     pty("enhanced_keyboard").await;
 }

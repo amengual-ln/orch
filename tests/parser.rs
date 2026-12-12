@@ -1,7 +1,35 @@
 use orch::{
     codex::Parser,
-    events::{AgentEvent, FailureKind},
+    events::{ActivityStatus, AgentEvent, FailureKind},
 };
+
+#[test]
+fn codex_progress_is_visible_without_becoming_the_turn_result() {
+    let mut parser = started_parser();
+    let reasoning = br#"{"type":"item.completed","item":{"type":"reasoning","id":"summary","text":"Revisando el proyecto."}}"#;
+    assert_eq!(
+        parser.line(reasoning),
+        [AgentEvent::ProgressDelta {
+            message_id: "summary".into(),
+            text: "Revisando el proyecto.".into(),
+        }]
+    );
+    let declined = br#"{"type":"item.completed","item":{"type":"command_execution","id":"cmd","command":"cat PLAN.md","status":"declined"}}"#;
+    assert_eq!(
+        parser.line(declined),
+        [AgentEvent::Activity {
+            id: "cmd".into(),
+            label: "cat PLAN.md".into(),
+            status: ActivityStatus::Failed,
+        }]
+    );
+    assert!(parser.finish(None).is_err());
+    parser.line(
+        br#"{"type":"item.completed","item":{"type":"agent_message","id":"reply","text":"OK"}}"#,
+    );
+    parser.line(br#"{"type":"turn.completed"}"#);
+    assert_eq!(parser.finish(None).unwrap().final_text, "OK");
+}
 
 #[test]
 fn captured_turns_keep_id_and_do_not_duplicate_messages() {

@@ -423,6 +423,12 @@ fn draw_active(
     frame.render_widget(Paragraph::new(lines).block(prompt), input);
 }
 
+enum TranscriptStyle {
+    Reply,
+    Progress,
+    Tool(ActivityStatus),
+}
+
 fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     let inset = usize::from(width > 2);
     let content_width = width.saturating_sub(inset * 2).max(1);
@@ -439,14 +445,15 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
             style,
         )
     }));
-    let mut messages = Vec::<(String, Option<ActivityStatus>)>::new();
+    let mut messages = Vec::new();
     let mut indices = HashMap::new();
+    let mut progress_indices = HashMap::new();
     for event in &turn.events {
         match event {
             AgentEvent::TextDelta { message_id, text }
             | AgentEvent::MessageCompleted { message_id, text } => {
                 let index = *indices.entry((false, message_id)).or_insert_with(|| {
-                    messages.push((String::new(), None));
+                    messages.push((String::new(), TranscriptStyle::Reply));
                     messages.len() - 1
                 });
                 let message = &mut messages[index].0;
@@ -455,15 +462,22 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
                 }
                 message.push_str(text);
             }
+            AgentEvent::ProgressDelta { message_id, text } => {
+                let index = *progress_indices.entry(message_id).or_insert_with(|| {
+                    messages.push((String::new(), TranscriptStyle::Progress));
+                    messages.len() - 1
+                });
+                messages[index].0.push_str(text);
+            }
             AgentEvent::Activity { id, label, status } => {
                 let index = *indices.entry((true, id)).or_insert_with(|| {
-                    messages.push(("Herramienta".to_owned(), None));
+                    messages.push(("Herramienta".to_owned(), TranscriptStyle::Tool(*status)));
                     messages.len() - 1
                 });
                 if !label.is_empty() {
                     messages[index].0.clone_from(label);
                 }
-                messages[index].1 = Some(*status);
+                messages[index].1 = TranscriptStyle::Tool(*status);
             }
             _ => {}
         }
@@ -481,21 +495,27 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     {
         lines.push(Line::default());
     }
-    let has_text = messages.iter().any(|(_, status)| status.is_none());
+    let has_text = messages
+        .iter()
+        .any(|(_, style)| matches!(style, TranscriptStyle::Reply));
     for (message, status) in &messages {
         let (text, style) = match status {
-            Some(ActivityStatus::Running) => (
+            TranscriptStyle::Tool(ActivityStatus::Running) => (
                 format!("› {message} · En curso"),
                 Style::default().fg(ACCENT),
             ),
-            Some(ActivityStatus::Completed) => {
+            TranscriptStyle::Tool(ActivityStatus::Completed) => {
                 (format!("✓ {message}"), Style::default().fg(ACCENT))
             }
-            Some(ActivityStatus::Failed) => (
+            TranscriptStyle::Tool(ActivityStatus::Failed) => (
                 format!("! {message} · Falló"),
                 Style::default().fg(Color::Yellow),
             ),
-            None => (message.trim_end_matches('\n').to_owned(), Style::default()),
+            TranscriptStyle::Progress => (
+                message.trim_end_matches('\n').to_owned(),
+                Style::default().fg(ACCENT).add_modifier(Modifier::ITALIC),
+            ),
+            TranscriptStyle::Reply => (message.trim_end_matches('\n').to_owned(), Style::default()),
         };
         lines.extend(
             wrap(&text, width)

@@ -485,6 +485,7 @@ fn record(
         AgentEvent::TurnFailed { message, .. } => (message.len(), Some(Status::Error)),
         AgentEvent::TurnCancelled => (0, Some(Status::Idle)),
         AgentEvent::TextDelta { message_id, text }
+        | AgentEvent::ProgressDelta { message_id, text }
         | AgentEvent::MessageCompleted { message_id, text } => {
             (message_id.len() + text.len(), None)
         }

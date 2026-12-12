@@ -48,8 +48,12 @@ pub(crate) async fn turn<P: TurnParser>(
         let cwd = validate_cwd(cwd).map_err(|e| (FailureKind::Configuration, e.to_string()))?;
         let (mut command, mut parser) = prepare(cwd);
         let executable = command.as_std().get_program().to_os_string();
-        process::run(&mut command, timeout, cancel, |line| {
-            for event in parser.line(line) {
+        process::run_with_activity(&mut command, timeout, cancel, |line, activity| {
+            let events = parser.line(line);
+            if !events.is_empty() {
+                activity.refresh();
+            }
+            for event in events {
                 emit(event)?;
             }
             Ok(())

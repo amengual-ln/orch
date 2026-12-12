@@ -36,6 +36,7 @@ struct Args {
     smoke_test: Option<Provider>,
     #[arg(long, default_value = ".")]
     cwd: PathBuf,
+    /// Inactivity limit in seconds.
     #[arg(long, default_value = "120", value_parser = clap::value_parser!(u64).range(1..=86400))]
     timeout_secs: u64,
     /// Override the executable, useful for a pinned CLI installation.

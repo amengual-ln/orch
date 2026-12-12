@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio::{process::Command, sync::watch};
 
 use crate::{
-    events::{AgentEvent, FailureKind},
+    events::{ActivityStatus, AgentEvent, FailureKind},
     runner::{self, TurnParser},
 };
 
@@ -34,6 +34,7 @@ impl Parser {
         };
         let mut events = Vec::new();
         let kind = value["type"].as_str().unwrap_or("");
+        let item = &value["item"];
         if self.completed
             && matches!(
                 kind,
@@ -72,7 +73,7 @@ impl Parser {
                 }
                 self.turn_started = true;
             }
-            "item.completed" if value["item"]["type"] == "agent_message" => {
+            "item.completed" if item["type"] == "agent_message" => {
                 if !self.turn_started {
                     self.fail(FailureKind::Protocol, "message before turn.started");
                 }
@@ -104,6 +105,13 @@ impl Parser {
                         }
                     }
                     _ => self.fail(FailureKind::Protocol, "agent_message has no id/text"),
+                }
+            }
+            "item.started" | "item.updated" | "item.completed"
+                if self.turn_started && self.failure.is_none() =>
+            {
+                if let Some(progress) = item_progress(kind, item) {
+                    events.push(progress);
                 }
             }
             "turn.completed" => self.completed = true,
@@ -159,6 +167,35 @@ impl Parser {
                 .collect::<Vec<_>>()
                 .join("\n\n"),
         })
+    }
+}
+
+fn item_progress(kind: &str, item: &Value) -> Option<AgentEvent> {
+    let id = item["id"].as_str().filter(|id| !id.is_empty())?;
+    match item["type"].as_str()? {
+        "reasoning" if kind == "item.completed" => {
+            let text = item["text"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())?;
+            Some(AgentEvent::ProgressDelta {
+                message_id: id.to_owned(),
+                text: text.to_owned(),
+            })
+        }
+        "command_execution" => {
+            let status = match item["status"].as_str()? {
+                "in_progress" => ActivityStatus::Running,
+                "completed" => ActivityStatus::Completed,
+                "failed" | "declined" => ActivityStatus::Failed,
+                _ => return None,
+            };
+            Some(AgentEvent::Activity {
+                id: id.to_owned(),
+                label: item["command"].as_str()?.to_owned(),
+                status,
+            })
+        }
+        _ => None,
     }
 }
 

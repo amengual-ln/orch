@@ -117,11 +117,11 @@ Cada sesión del smoke test hace dos llamadas reales y puede consumir cuota:
 
 Ambos runners usan `Command::current_dir`, argumentos separados y stdin cerrado. Codex usa sandbox `read-only`, aprobaciones `never` y `--ignore-user-config`. No se usan `--last`, `--ephemeral` ni bypass. Esta opción omite la configuración de usuario de Codex, pero no elimina todas las instrucciones que pueda cargar por otras vías; la autenticación sigue siendo la del CLI.
 
-El timeout es por turno, 120 segundos por defecto, y admite valores entre 1 y 86400. `--codex-bin` permite elegir otra instalación del ejecutable; no interpreta comandos de shell.
+El timeout mide la inactividad de cada turno, 120 segundos por defecto, y admite valores entre 1 y 86400. Los mensajes y la actividad reconocida del proveedor renuevan el plazo. Si agy solicita un permiso en la TUI, el reloj se pausa hasta que respondas y vuelve a iniciar con el plazo completo. Los avances de agy y los resúmenes y comandos de Codex aparecen en la conversación a medida que llegan. `--codex-bin` permite elegir otra instalación del ejecutable; no interpreta comandos de shell.
 
 ## Eventos y resultados
 
-stdout contiene JSONL normalizado: cada evento tiene `session_id`, `turn_id` y `event`. Los eventos implementados son `turn_started`, `session_initialized`, `text_delta`, `message_completed`, `turn_completed`, `turn_failed` y `turn_cancelled`.
+stdout contiene JSONL normalizado. Cada evento tiene `session_id`, `turn_id` y `event`. Los eventos implementados son `turn_started`, `session_initialized`, `text_delta`, `progress_delta`, `activity`, `message_completed`, `turn_completed`, `turn_failed` y `turn_cancelled`.
 
 Los mensajes completos son contenido de conversación; `turn_completed.final_text` consolida el resultado y no es otro mensaje para agregar al historial. El runner headless de agy emite `text_delta` con el índice del paso como `message_id`, incluido el fragmento que llega con `DONE`. Si el resultado trae texto y el turno carece de deltas, orch emite un `message_completed`. En ambos casos `final_text` contiene el `result.response` consolidado. Los deltas tienen un límite acumulado de 4 MiB. En la TUI, ACP normaliza los fragmentos de respuesta y la actividad de herramientas. El proceso se inicia por turno y reanuda la conversación identificada por ACP.
 
