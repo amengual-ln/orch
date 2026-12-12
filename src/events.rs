@@ -23,6 +23,10 @@ pub enum AgentEvent {
         message_id: String,
         text: String,
     },
+    ProgressDelta {
+        message_id: String,
+        text: String,
+    },
     Activity {
         id: String,
         label: String,

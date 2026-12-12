@@ -11,12 +11,43 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::{ChildStdin, ChildStdout, Command},
     sync::watch,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 
 const MAX_LINE: usize = 1024 * 1024;
 const STDERR_LIMIT: usize = 16 * 1024;
 const GRACE: Duration = Duration::from_millis(300);
+
+pub(crate) struct Inactivity {
+    duration: Duration,
+    deadline: watch::Sender<Option<Instant>>,
+}
+
+impl Inactivity {
+    pub(crate) fn refresh(&self) {
+        self.deadline
+            .send_replace(Some(Instant::now() + self.duration));
+    }
+
+    pub(crate) fn pause(&self) {
+        self.deadline.send_replace(None);
+    }
+}
+
+async fn expired(updates: &mut watch::Receiver<Option<Instant>>) {
+    loop {
+        let deadline = *updates.borrow_and_update();
+        if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                _ = updates.changed() => {}
+                _ = sleep_until(deadline) => return,
+            }
+        } else {
+            let _ = updates.changed().await;
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum Stop {
@@ -125,17 +156,33 @@ pub async fn run(
     cancel: &mut watch::Receiver<bool>,
     mut on_line: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<Output> {
-    supervise(command, duration, cancel, false, async |stdout, _| {
-        let mut lines = Lines::default();
-        let mut buffer = [0; 8192];
-        loop {
-            let n = stdout.read(&mut buffer).await?;
-            if n == 0 {
-                return lines.end(&mut on_line);
+    run_with_activity(command, duration, cancel, |line, _| on_line(line)).await
+}
+
+pub(crate) async fn run_with_activity(
+    command: &mut Command,
+    duration: Duration,
+    cancel: &mut watch::Receiver<bool>,
+    mut on_line: impl FnMut(&[u8], &Inactivity) -> Result<()>,
+) -> Result<Output> {
+    supervise(
+        command,
+        duration,
+        cancel,
+        false,
+        async |stdout, _, activity| {
+            let mut on_line = |line: &[u8]| on_line(line, activity);
+            let mut lines = Lines::default();
+            let mut buffer = [0; 8192];
+            loop {
+                let n = stdout.read(&mut buffer).await?;
+                if n == 0 {
+                    return lines.end(&mut on_line);
+                }
+                lines.feed(&buffer[..n], &mut on_line)?;
             }
-            lines.feed(&buffer[..n], &mut on_line)?;
-        }
-    })
+        },
+    )
     .await
 }
 
@@ -143,13 +190,19 @@ pub(crate) async fn interact(
     command: &mut Command,
     duration: Duration,
     cancel: &mut watch::Receiver<bool>,
-    drive: impl AsyncFnOnce(&mut ChildStdout, ChildStdin) -> Result<()> + Send,
+    drive: impl AsyncFnOnce(&mut ChildStdout, ChildStdin, &Inactivity) -> Result<()> + Send,
 ) -> Result<Output> {
-    supervise(command, duration, cancel, true, async |stdout, stdin| {
-        drive(stdout, stdin.context("missing stdin pipe")?).await?;
-        drain(stdout).await;
-        Ok(())
-    })
+    supervise(
+        command,
+        duration,
+        cancel,
+        true,
+        async |stdout, stdin, activity| {
+            drive(stdout, stdin.context("missing stdin pipe")?, activity).await?;
+            drain(stdout).await;
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -158,7 +211,7 @@ async fn supervise(
     duration: Duration,
     cancel: &mut watch::Receiver<bool>,
     interactive: bool,
-    drive: impl AsyncFnOnce(&mut ChildStdout, Option<ChildStdin>) -> Result<()>,
+    drive: impl AsyncFnOnce(&mut ChildStdout, Option<ChildStdin>, &Inactivity) -> Result<()>,
 ) -> Result<Output> {
     use std::process::Stdio;
     command
@@ -180,10 +233,12 @@ async fn supervise(
     let mut diagnostic = Vec::new();
     let (mut out_eof, mut err_eof) = (false, false);
     let mut status = None;
-    let deadline = sleep(duration);
+    let (deadline, mut updates) = watch::channel(Some(Instant::now() + duration));
+    let activity = Inactivity { duration, deadline };
+    let deadline = expired(&mut updates);
     tokio::pin!(deadline);
     let stop = {
-        let read = drive(&mut stdout, child.stdin.take());
+        let read = drive(&mut stdout, child.stdin.take(), &activity);
         tokio::pin!(read);
         loop {
             if status.is_some() && out_eof && err_eof {

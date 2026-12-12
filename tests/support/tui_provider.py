@@ -93,7 +93,17 @@ def acp():
     assert request["params"]["sessionId"] == session
     prompt = request["params"]["prompt"][0]["text"]
     record(prompt, resumed=resumed, model=selected)
-    if prompt == "wait":
+    if prompt in ("progreso", "silencio"):
+        tool = {"toolCallId": "progress-read", "kind": "read", "title": "Leer PLAN.md",
+                "locations": [{"path": str(Path.cwd() / "PLAN.md")}]}
+        assert ask(tool) == "once"
+        if prompt == "silencio":
+            time.sleep(3.5)
+        for part in ("Revisando ", "el proyecto", "."):
+            time.sleep(.9)
+            update("agent_thought_chunk", content={"type": "text", "text": part})
+        time.sleep(.9)
+    elif prompt == "wait":
         update("agent_message_chunk", content={"type": "text", "text": "Voy a leer"})
         tool = {
             "toolCallId": "read-1", "name": "read_file", "kind": "read", "title": "Leer PLAN.md",
@@ -148,7 +158,25 @@ if codex_home := os.environ.get("ORCH_FAKE_CODEX_HOME"):
 record(prompt)
 event(type="thread.started", thread_id=conversation)
 event(type="turn.started")
-if prompt == "wait":
+if prompt == "progreso":
+    time.sleep(.9)
+    event(type="item.started", item={"type": "command_execution", "id": "read",
+                                    "command": "cat PLAN.md", "status": "in_progress"})
+    time.sleep(.9)
+    event(type="item.completed", item={"type": "command_execution", "id": "read",
+                                      "command": "cat PLAN.md", "status": "completed"})
+    time.sleep(.9)
+    event(type="item.completed", item={"type": "reasoning", "id": "summary",
+                                      "text": "Revisando el proyecto."})
+    time.sleep(.9)
+elif prompt == "silencio":
+    # Invalid lines, unknown events and stderr do not constitute progress.
+    for _ in range(35):
+        print("not json", flush=True)
+        event(type="unknown")
+        print("x", end="", file=sys.stderr, flush=True)
+        time.sleep(.1)
+elif prompt == "wait":
     wait_for_release()
 elif prompt == "fail":
     event(type="error", message="error de prueba")

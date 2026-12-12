@@ -17,7 +17,7 @@ use tokio::{
 use crate::{
     agy::Agy,
     events::{ActivityStatus, AgentEvent, FailureKind},
-    process::{self, Stop},
+    process::{self, Inactivity, Stop},
     runner::{TurnFailure, TurnResult, validate_cwd},
 };
 
@@ -131,17 +131,20 @@ pub(crate) async fn turn(
             &mut command,
             runner.timeout,
             cancel,
-            async |stdout, stdin| {
+            async |stdout, stdin, activity| {
                 let mut client = Client {
                     stdout: BufReader::new(stdout),
                     stdin,
                     emit: &mut emit,
                     pending,
+                    activity,
                     cwd: &cwd,
                     request_id: 0,
                     session_id: String::new(),
                     final_text: String::new(),
+                    text_bytes: 0,
                     message: 0,
+                    writing_progress: false,
                     denied: None,
                 };
                 result = Some(
@@ -208,11 +211,14 @@ struct Client<'a, F> {
     stdin: ChildStdin,
     emit: &'a mut F,
     pending: &'a watch::Sender<Option<Permission>>,
+    activity: &'a Inactivity,
     cwd: &'a Path,
     request_id: u64,
     session_id: String,
     final_text: String,
+    text_bytes: usize,
     message: u64,
+    writing_progress: bool,
     denied: Option<&'static str>,
 }
 
@@ -350,6 +356,7 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
             } else {
                 ensure!(message["id"] == id, "unexpected ACP response ID");
                 if let Some(result) = message.get("result") {
+                    self.activity.refresh();
                     return Ok(result.clone());
                 }
                 let reason =
@@ -391,12 +398,14 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
             }
             if description.len() <= 16 * 1024 {
                 let (decision, mut response) = watch::channel(None);
+                self.activity.pause();
                 self.pending.send_replace(Some(Permission {
                     description,
                     decision,
                 }));
                 let response = *response.wait_for(Option::is_some).await?;
                 self.pending.send_replace(None);
+                self.activity.refresh();
                 if response == Some(true) {
                     Some(allow)
                 } else {
@@ -425,20 +434,38 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
 
     fn update(&mut self, update: &Value) -> Result<()> {
         match update["sessionUpdate"].as_str() {
-            Some("agent_message_chunk") if update["content"]["type"] == "text" => {
+            Some(kind @ ("agent_message_chunk" | "agent_thought_chunk"))
+                if update["content"]["type"] == "text" =>
+            {
                 if let Some(text) = update["content"]["text"]
                     .as_str()
                     .filter(|text| !text.is_empty())
                 {
+                    self.text_bytes += text.len();
                     ensure!(
-                        self.final_text.len() + text.len() <= MAX_TEXT,
+                        self.text_bytes <= MAX_TEXT,
                         "agy ACP text exceeded memory limit"
                     );
-                    self.final_text.push_str(text);
-                    (self.emit)(AgentEvent::TextDelta {
-                        message_id: self.message.to_string(),
-                        text: text.to_owned(),
-                    })?;
+                    let progress = kind == "agent_thought_chunk";
+                    if self.writing_progress != progress {
+                        self.message += 1;
+                        self.writing_progress = progress;
+                    }
+                    let message_id = self.message.to_string();
+                    let event = if progress {
+                        AgentEvent::ProgressDelta {
+                            message_id,
+                            text: text.to_owned(),
+                        }
+                    } else {
+                        self.final_text.push_str(text);
+                        AgentEvent::TextDelta {
+                            message_id,
+                            text: text.to_owned(),
+                        }
+                    };
+                    (self.emit)(event)?;
+                    self.activity.refresh();
                 }
             }
             Some("tool_call" | "tool_call_update") => {
@@ -458,6 +485,7 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
                     label: label.to_owned(),
                     status,
                 })?;
+                self.activity.refresh();
             }
             Some("config_option_update") => self.report_model(update)?,
             _ => {}

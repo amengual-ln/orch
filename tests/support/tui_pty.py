@@ -312,6 +312,36 @@ def flow(binary, root):
     assert (root / ".orch" / "orch.log").exists()
 
 
+def progress(binary, root):
+    (root / "PLAN.md").touch()
+    args = fake_provider(root) + ["--cwd", root]
+    args[args.index("--timeout-secs") + 1] = "2"
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\r"), "Codex", "Mensaje")
+        mark = term.send(b"progreso\r")
+        term.expect(mark, "cat PLAN.md", "En curso")
+        term.expect(mark, "Revisando el proyecto.")
+        assert "RESPUESTA" not in term.screen.text()
+        term.expect(mark, "RESPUESTA", "Lista · reanuda")
+        term.expect(term.send(b"silencio\r"), "turn timed out")
+
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        mark = term.send(b"progreso\r")
+        term.expect(mark, "Leer PLAN.md", "y Permitir")
+        time.sleep(2.2)
+        term.read(.1)
+        assert "Leer PLAN.md" in term.screen.text()
+        mark = term.send(b"y")
+        term.expect(mark, "Revisando el proyecto.")
+        assert "RESPUESTA" not in term.screen.text()
+        term.expect(mark, "RESPUESTA", "Lista · reanuda")
+        term.expect(term.send(b"silencio\r"), "Leer PLAN.md", "y Permitir")
+        term.expect(term.send(b"y"), "turn timed out")
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
 def enhanced_keyboard(binary, root):
     project = root / "orch"
     project.mkdir()
