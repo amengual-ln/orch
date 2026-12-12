@@ -87,7 +87,7 @@ Decisión inicial: un proceso por turno en ambos runners; agy reanuda con `--con
 ### Deuda técnica de acceso a archivos y recursos compartidos
 
 - [ ] Habilitar y verificar por proveedor la lectura de archivos dentro del proyecto elegido para cada sesión, tanto al iniciarla como al reanudarla. La política debe acotar las rutas al proyecto, contemplar symlinks y mantener permisos separados para escritura y ejecución de comandos. La regresión de agy debe cubrir la lectura de `PLAN.md`, que hoy se deniega en modo estricto.
-  - La TUI de agy usa ACP para conceder o denegar cada solicitud durante el turno y mostrar actividad intermedia. Aplica permisos estrictos en un perfil privado por sesión y comprueba las rutas canónicas de las lecturas nativas. El runner de los smoke tests headless conserva su política. Esta validación cubre la ruta al solicitar el permiso. La apertura posterior pertenece a agy.
+  - La TUI de agy usa ACP y aplica permisos estrictos en un perfil privado por sesión. Desde una solicitud de lectura verificada se pueden autorizar las lecturas del proyecto durante esa sesión, incluso al reanudar. Orch comprueba las rutas canónicas de cada solicitud y sólo autoriza automáticamente la skill integrada `agy-customizations/SKILL.md` desde su ubicación exacta en ese perfil. El runner headless conserva su política. La apertura posterior pertenece a agy.
 - [ ] Dar a los agentes acceso al contexto, las skills y la configuración compartida que corresponda a su sesión. Definir qué recursos puede consultar cada agente, cómo se entregan y qué precedencia tiene la configuración del proyecto. Verificar el acceso al iniciar y al reanudar en cada proveedor, junto con las integraciones de las fases 5 y 6.
 
 ## 3. Fases iniciales

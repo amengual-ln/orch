@@ -1,5 +1,6 @@
 mod draft;
 mod model;
+mod selection;
 mod view;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use crossterm::{
+    clipboard::CopyToClipboard,
     cursor::{Hide, Show},
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -165,6 +167,7 @@ struct Conversation {
     offset: Option<usize>,
     scroll_request: isize,
     history_area: Rect,
+    selection: selection::Selection,
     width: u16,
     transcript_dirty: bool,
     completed_turns: usize,
@@ -186,6 +189,7 @@ impl Conversation {
             offset: None,
             scroll_request: 0,
             history_area: Rect::default(),
+            selection: selection::Selection::default(),
             width: 0,
             transcript: Vec::new(),
             transcript_dirty: true,
@@ -272,22 +276,26 @@ struct App {
 }
 
 impl App {
-    fn scroll_history(&mut self, mouse: MouseEvent) -> bool {
+    fn mouse(&mut self, mouse: MouseEvent) -> (bool, Option<String>) {
+        if self.create.is_some() {
+            return (false, None);
+        }
+        let Some(active) = self.views.get_mut(self.selected) else {
+            return (false, None);
+        };
         let lines = match mouse.kind {
             MouseEventKind::ScrollUp => -3,
             MouseEventKind::ScrollDown => 3,
-            _ => return false,
+            _ => return active.selection.mouse(mouse, &active.transcript),
         };
-        if self.create.is_none()
-            && let Some(active) = self.views.get_mut(self.selected)
-            && active
-                .history_area
-                .contains(Position::new(mouse.column, mouse.row))
+        if active
+            .history_area
+            .contains(Position::new(mouse.column, mouse.row))
         {
             active.scroll_request = active.scroll_request.saturating_add(lines);
-            return true;
+            return (true, None);
         }
-        false
+        (false, None)
     }
 
     fn handle(&mut self, input: Event) -> bool {
@@ -337,6 +345,9 @@ impl App {
                 .get(self.selected)
                 .is_none_or(|view| view.session.permission().is_none())
         {
+            if let Some(active) = self.views.get_mut(self.selected) {
+                active.selection.clear();
+            }
             self.create = Some(Create::new(&self.options.cwd));
             return true;
         }
@@ -347,23 +358,29 @@ impl App {
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Down => {
                 active.shown_permission = None;
                 active.history_area = Rect::default();
+                active.selection.viewport(Rect::default(), 0);
                 self.selected = (self.selected + 1) % self.views.len();
             }
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Up => {
                 active.shown_permission = None;
                 active.history_area = Rect::default();
+                active.selection.viewport(Rect::default(), 0);
                 self.selected = (self.selected + self.views.len() - 1) % self.views.len();
             }
             _ if active.shown_permission.is_some() || active.session.permission().is_some() => {
                 match key {
                     Some(KeyEvent {
-                        code: KeyCode::Char(letter @ ('y' | 'n')),
+                        code: KeyCode::Char(letter @ ('y' | 'n' | 'a')),
                         modifiers: KeyModifiers::NONE,
                         kind: KeyEventKind::Press,
                         ..
                     }) => {
                         if let Some(permission) = &active.shown_permission {
-                            permission.answer(letter == 'y');
+                            if letter == 'a' {
+                                permission.allow_workspace();
+                            } else {
+                                permission.answer(letter == 'y');
+                            }
                         }
                     }
                     Some(key) if key.code == KeyCode::PageDown => {
@@ -445,7 +462,11 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                 }
                 let input = event::read()?;
                 if let Event::Mouse(mouse) = input {
-                    dirty |= app.scroll_history(mouse);
+                    let (changed, copy) = app.mouse(mouse);
+                    dirty |= changed;
+                    if let Some(text) = copy {
+                        execute!(terminal.backend_mut(), CopyToClipboard::to_clipboard_from(text))?;
+                    }
                     continue;
                 }
                 dirty = true;

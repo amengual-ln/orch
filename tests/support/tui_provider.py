@@ -106,6 +106,32 @@ def acp():
     elif prompt == "fail":
         reply(request, error={"code": -32603, "message": "error de prueba"})
         return
+    elif prompt.startswith("lecturas"):
+        private_skill = Path(args[3]) / "antigravity-cli/builtin/skills/agy-customizations/SKILL.md"
+        private_skill.parent.mkdir(parents=True, exist_ok=True)
+        private_skill.unlink(missing_ok=True)
+        if prompt == "lecturas enlace interno":
+            private_skill.symlink_to(Path.cwd().parent / "outside.txt")
+        else:
+            private_skill.write_text("SYNTHETIC BUILTIN")
+        for i, (name, kind, file, choice) in enumerate({
+            "lecturas": [("read_file", "read", "uno.txt", "once"),
+                         ("read_file", "read", "dos.txt", "once"),
+                         ("read_file", "read", private_skill, "once")],
+            "lecturas reanudar": [("read_file", "read", "dos.txt", "once"),
+                                  ("write_file", "edit", "uno.txt", "reject")],
+            "lecturas afuera": [("read_file", "read", "LINK.md", "reject")],
+            "lecturas mismatch": [("read_file", "read", "uno.txt", "reject")],
+            "lecturas enlace interno": [("read_file", "read", private_skill, "reject")],
+            "lecturas aisladas": [("read_file", "read", "uno.txt", "reject")],
+        }[prompt]):
+            path = Path.cwd() / file
+            tool = {"toolCallId": f"workspace-{i}", "name": name, "kind": kind,
+                    "title": f"Acción sobre {path.name}", "locations": [{"path": str(path)}],
+                    "rawInput": {"Path": str(path)}}
+            if prompt == "lecturas mismatch":
+                tool["rawInput"]["Path"] = str(Path.cwd().parent / "outside.txt")
+            assert ask(tool) == choice
     elif prompt.startswith("permiso"):
         name = "LINK.md" if prompt == "permiso afuera" else "nota.txt"
         tool = {"toolCallId": "approval-1", "title": f"Leer {name}", "kind": "read",

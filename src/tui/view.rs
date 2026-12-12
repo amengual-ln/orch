@@ -45,6 +45,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if let Some(view) = app.views.get_mut(app.selected) {
             view.shown_permission = None;
             view.history_area = Rect::default();
+            view.selection.viewport(Rect::default(), 0);
         }
         frame.render_widget(Paragraph::new("Terminal pequeña"), area);
         return;
@@ -154,13 +155,15 @@ fn draw_permission(
     area: Rect,
     view: &mut Conversation,
     description: Vec<String>,
+    workspace_read: bool,
 ) {
     let accent = Style::default().fg(Color::Yellow);
     let block =
         panel("Permiso de agy", accent, Padding::new(2, 2, 0, 1)).style(surface(PANEL_BACKGROUND));
     let inside = block.inner(area);
-    let clipped = description.len() >= usize::from(inside.height);
-    view.permission_page = inside.height - 1 - u16::from(clipped);
+    let available = inside.height.saturating_sub(1 + u16::from(workspace_read));
+    let clipped = description.len() > usize::from(available);
+    view.permission_page = available.saturating_sub(u16::from(clipped));
     let rows = usize::from(view.permission_page);
     let offset = usize::from(view.permission_scroll).min(description.len().saturating_sub(rows));
     view.permission_scroll = offset as u16;
@@ -174,6 +177,16 @@ fn draw_permission(
         text.push(Line::from("PgUp/PgDn ver detalles"));
     }
     text.push(Line::styled("y Permitir   n Denegar", accent.bold()));
+    if workspace_read {
+        text.push(Line::styled(
+            if inside.width >= 34 {
+                "a Lecturas del proyecto (sesión)"
+            } else {
+                "a Proyecto (sesión)"
+            },
+            accent.bold(),
+        ));
+    }
     frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
@@ -222,6 +235,9 @@ fn draw_active(
 ) {
     view.history_area = Rect::default();
     let permission = editing.then(|| view.session.permission()).flatten();
+    let workspace_read = permission
+        .as_ref()
+        .is_some_and(|request| request.workspace_read);
     if view
         .shown_permission
         .as_ref()
@@ -230,8 +246,9 @@ fn draw_active(
     {
         view.permission_scroll = 0;
     }
-    if permission.is_some() && (area.width < 24 || area.height < 6) {
+    if permission.is_some() && (area.width < 24 || area.height < 6 + u16::from(workspace_read)) {
         view.shown_permission = None;
+        view.selection.viewport(Rect::default(), 0);
         frame.render_widget(
             Paragraph::new("Ampliá la terminal para ver el permiso").wrap(Wrap { trim: true }),
             area,
@@ -245,7 +262,11 @@ fn draw_active(
         .map(|request| wrap(&request.description, usize::from(area.width - 4)));
     let input_height = description.as_ref().map_or_else(
         || if area.height > 10 { 4 } else { 3 },
-        |lines| (lines.len() + 3).min(usize::from((area.height / 2).max(5))) as u16,
+        |lines| {
+            let extra = u16::from(workspace_read);
+            (lines.len() + 3 + usize::from(extra))
+                .min(usize::from((area.height / 2).max(5 + extra))) as u16
+        },
     );
     let [detail, history, input] = Layout::vertical([
         Constraint::Length(if description.is_some() {
@@ -372,9 +393,18 @@ fn draw_active(
         Paragraph::new(lines).block(panel(title, title_style, padding)),
         history,
     );
+    let visible_rows = view.transcript.len().saturating_sub(offset).min(height) as u16;
+    view.selection.viewport(
+        Rect {
+            height: visible_rows,
+            ..inside
+        },
+        offset,
+    );
+    view.selection.draw(frame);
 
     if let Some(description) = description {
-        draw_permission(frame, input, view, description);
+        draw_permission(frame, input, view, description, workspace_read);
         return;
     }
     let prompt = panel("Mensaje", Style::default(), Padding::new(2, 2, 0, 1))
