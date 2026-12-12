@@ -404,8 +404,8 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
                     decision,
                 }));
                 let response = *response.wait_for(Option::is_some).await?;
-                self.pending.send_replace(None);
                 self.activity.refresh();
+                self.pending.send_replace(None);
                 if response == Some(true) {
                     Some(allow)
                 } else {
