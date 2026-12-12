@@ -52,3 +52,13 @@ async fn enhanced_keyboard_handles_shift_enter_and_restores_the_protocol() {
 async fn scroll_is_scoped_to_history_and_arrows_edit_the_draft() {
     pty("chat_input").await;
 }
+
+#[tokio::test]
+async fn selection_copies_only_history_to_the_terminal_clipboard() {
+    pty("select_history").await;
+}
+
+#[tokio::test]
+async fn workspace_read_grants_stay_in_the_session_and_preserve_path_checks() {
+    pty("workspace_reads").await;
+}

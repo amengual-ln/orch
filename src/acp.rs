@@ -3,7 +3,8 @@ use std::{
     env, fs,
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -23,10 +24,12 @@ use crate::{
 
 const MAX_FRAME: u64 = 1024 * 1024;
 const MAX_TEXT: usize = 4 * 1024 * 1024;
+const BUILTIN_SKILL: &str = "antigravity-cli/builtin/skills/agy-customizations/SKILL.md";
 
 pub struct InteractiveAgy {
     pub(crate) runner: Agy,
     state: tempfile::TempDir,
+    workspace_reads: AtomicBool,
 }
 
 impl InteractiveAgy {
@@ -36,7 +39,11 @@ impl InteractiveAgy {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         fs::create_dir(state.path().join("antigravity-cli"))?;
-        Ok(Self { runner, state })
+        Ok(Self {
+            runner,
+            state,
+            workspace_reads: AtomicBool::new(false),
+        })
     }
 
     fn prepare_settings(&self) -> Result<()> {
@@ -79,7 +86,15 @@ impl InteractiveAgy {
 #[derive(Clone, Debug)]
 pub struct Permission {
     pub description: String,
-    decision: watch::Sender<Option<bool>>,
+    pub workspace_read: bool,
+    decision: watch::Sender<Option<Decision>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Decision {
+    AllowOnce,
+    AllowWorkspace,
+    Reject,
 }
 
 impl Permission {
@@ -92,11 +107,25 @@ impl Permission {
     }
 
     pub fn answer(&self, allow: bool) {
+        self.decide(if allow {
+            Decision::AllowOnce
+        } else {
+            Decision::Reject
+        });
+    }
+
+    pub fn allow_workspace(&self) {
+        if self.workspace_read {
+            self.decide(Decision::AllowWorkspace);
+        }
+    }
+
+    fn decide(&self, answer: Decision) {
         self.decision.send_if_modified(|decision| {
             if decision.is_some() {
                 return false;
             }
-            *decision = Some(allow);
+            *decision = Some(answer);
             true
         });
     }
@@ -115,6 +144,12 @@ pub(crate) async fn turn(
     let outcome: Result<Option<TurnResult>, TurnFailure> = async {
         let cwd =
             validate_cwd(&runner.cwd).map_err(|e| (FailureKind::Configuration, e.to_string()))?;
+        if cwd != runner.cwd {
+            return Err((
+                FailureKind::Configuration,
+                "El directorio de la sesión ahora resuelve a otra ruta".into(),
+            ));
+        }
         let mut command = Command::new(&runner.executable);
         interactive.prepare_settings().map_err(|e| {
             (
@@ -139,6 +174,8 @@ pub(crate) async fn turn(
                     pending,
                     activity,
                     cwd: &cwd,
+                    profile: interactive.state.path(),
+                    workspace_reads: &interactive.workspace_reads,
                     request_id: 0,
                     session_id: String::new(),
                     final_text: String::new(),
@@ -213,6 +250,8 @@ struct Client<'a, F> {
     pending: &'a watch::Sender<Option<Permission>>,
     activity: &'a Inactivity,
     cwd: &'a Path,
+    profile: &'a Path,
+    workspace_reads: &'a AtomicBool,
     request_id: u64,
     session_id: String,
     final_text: String,
@@ -384,11 +423,15 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
         let reject = option("reject_once");
         let tool = &params["toolCall"];
         let in_session = params["sessionId"].as_str() == Some(&self.session_id);
-        let reading =
-            matches!(tool["kind"].as_str(), Some("read" | "search")) || tool["name"] == "read_file";
-        let permitted_path = !reading || workspace_locations(self.cwd, tool);
-        let allow = option("allow_once").filter(|_| in_session && permitted_path);
-        let selected = if let (Some(allow), Some(title)) = (allow, bounded(&tool["title"], 1024)) {
+        let scope = || read_scope(self.cwd, self.profile, tool);
+        let mut access = scope();
+        let allow = option("allow_once")
+            .filter(|allow| in_session && access != ReadScope::Blocked && Some(*allow) != reject);
+        let selected = if access == ReadScope::Builtin
+            || access == ReadScope::Workspace && self.workspace_reads.load(Ordering::Relaxed)
+        {
+            allow.or(reject)
+        } else if let (Some(allow), Some(title)) = (allow, bounded(&tool["title"], 1024)) {
             let mut description = title.to_owned();
             for key in ["locations", "rawInput", "content"] {
                 if let Some(value) = tool.get(key).filter(|value| !value.is_null()) {
@@ -401,15 +444,20 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
                 self.activity.pause();
                 self.pending.send_replace(Some(Permission {
                     description,
+                    workspace_read: access == ReadScope::Workspace,
                     decision,
                 }));
                 let response = *response.wait_for(Option::is_some).await?;
                 self.activity.refresh();
                 self.pending.send_replace(None);
-                if response == Some(true) {
-                    Some(allow)
-                } else {
-                    reject
+                access = scope();
+                match response {
+                    Some(Decision::AllowOnce) if access != ReadScope::Blocked => Some(allow),
+                    Some(Decision::AllowWorkspace) if access == ReadScope::Workspace => {
+                        self.workspace_reads.store(true, Ordering::Relaxed);
+                        Some(allow)
+                    }
+                    _ => reject,
                 }
             } else {
                 reject
@@ -417,8 +465,8 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
         } else {
             reject
         };
-        if selected.is_none() || selected != allow {
-            self.denied = Some(if !permitted_path {
+        if selected.is_none() || selected == reject {
+            self.denied = Some(if access == ReadScope::Blocked {
                 "Lectura de agy denegada: ruta fuera del proyecto o sin verificar"
             } else {
                 "Se rechazó una solicitud de permiso de agy"
@@ -500,15 +548,53 @@ fn bounded(value: &Value, limit: usize) -> Option<&str> {
         .filter(|value| !value.trim().is_empty() && value.len() <= limit)
 }
 
-fn workspace_locations(cwd: &Path, tool: &Value) -> bool {
-    tool["locations"].as_array().is_some_and(|locations| {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadScope {
+    Workspace,
+    Builtin,
+    Other,
+    Blocked,
+}
+
+fn read_scope(cwd: &Path, profile: &Path, tool: &Value) -> ReadScope {
+    let native = tool["name"] == "read_file";
+    if !native && !matches!(tool["kind"].as_str(), Some("read" | "search")) {
+        return ReadScope::Other;
+    }
+    let resolve =
+        |value: &Value| -> Option<PathBuf> { cwd.join(bounded(value, 4096)?).canonicalize().ok() };
+    let locations = tool["locations"].as_array();
+    if native && let Some(raw_path) = tool["rawInput"].get("Path") {
+        let Some(path) = resolve(raw_path) else {
+            return ReadScope::Blocked;
+        };
+        let consistent = locations.is_some_and(|locations| {
+            locations.len() == 1 && resolve(&locations[0]["path"]).as_ref() == Some(&path)
+        });
+        if !consistent {
+            return ReadScope::Blocked;
+        }
+        if tool["kind"] == "read" && path.is_file() {
+            if path.starts_with(cwd) {
+                return ReadScope::Workspace;
+            }
+            if path == profile.join(BUILTIN_SKILL)
+                && raw_path
+                    .as_str()
+                    .is_some_and(|value| Path::new(value) == path)
+            {
+                return ReadScope::Builtin;
+            }
+        }
+    }
+    if locations.is_some_and(|locations| {
         !locations.is_empty()
             && locations.iter().all(|location| {
-                bounded(&location["path"], 4096).is_some_and(|path| {
-                    cwd.join(path)
-                        .canonicalize()
-                        .is_ok_and(|path| path.starts_with(cwd))
-                })
+                resolve(&location["path"]).is_some_and(|path| path.starts_with(cwd))
             })
-    })
+    }) {
+        ReadScope::Other
+    } else {
+        ReadScope::Blocked
+    }
 }

@@ -1,5 +1,6 @@
 """Exercise the real crossterm input/restore paths on a Linux pseudo-terminal."""
 import codecs
+import base64
 import errno
 import fcntl
 import json
@@ -26,6 +27,7 @@ KEYBOARD_POP = b"\x1b[<1u"
 # Ratatui emits cursor-addressed diffs. Reconstruct text cells instead of asserting how
 # a string happens to be split across ANSI writes.
 CSI = re.compile(r"\x1b\[([0-?]*)([ -/]*)([@-~])")
+OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 class Screen:
@@ -42,6 +44,10 @@ class Screen:
         while cursor < len(text):
             ch = text[cursor]
             if ch == "\x1b":
+                osc = OSC.match(text, cursor)
+                if osc:
+                    cursor = osc.end()
+                    continue
                 match = CSI.match(text, cursor)
                 if not match:
                     self.tail = text[cursor:]
@@ -410,6 +416,57 @@ def partial(binary, root):
     with Terminal(binary, root, size=(0, 0), env={**os.environ, "PATH": "/nonexistent-orch-path"}) as term:
         term.expect(0, ALT_IN, ALT_OUT)
         term.finish(1)
+
+
+def select_history(binary, root):
+    with Terminal(binary, root, fake_provider(root)) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e"), "Nueva sesión")
+        term.expect(term.send(b"\r"), "Mensaje")
+        term.expect(term.send(b"long\r"), "LINE-49")
+        rows = term.screen.text().splitlines()
+        row = next(i for i, line in enumerate(rows, 1) if "LINE-48" in line)
+        col = rows[row - 1].index("LINE-48") + 1
+        start = f"\x1b[<0;{col + 1};{row}M".encode()
+        drag = f"\x1b[<32;{col + 3};{row + 1}M".encode()
+        release = f"\x1b[<0;{col + 3};{row + 1}m".encode()
+        mark = term.send(b"\x1b[<0;5;10M" + drag + release + b"test")
+        term.expect(mark, "test")
+        assert b"\x1b]52;" not in term.output[mark:]
+        mark = term.send(start + drag)
+        term.expect(mark, b"\x1b[4m")
+        term.expect(term.send(release), b"\x1b]52;c;" + base64.b64encode(b"INE-48\nLINE"))
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def workspace_reads(binary, root):
+    project = root / "project"
+    project.mkdir()
+    for name in ("uno.txt", "dos.txt"):
+        (project / name).touch()
+    (root / "outside.txt").touch()
+    (project / "LINK.md").symlink_to(root / "outside.txt")
+    args = fake_provider(root) + ["--cwd", project]
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        term.expect(term.send(b"lecturas\r"), "Acción sobre uno.txt", "a Lecturas del proyecto")
+        term.expect(term.send(b"a"), "RESPUESTA", "Lista · reanuda")
+        term.expect(term.send(b"lecturas reanudar\r"), "Acción sobre uno.txt", "n Denegar")
+        assert "a Lecturas del proyecto" not in term.screen.text()
+        term.expect(term.send(b"n"), "Se rechazó una solicitud")
+        for prompt in (b"lecturas afuera", b"lecturas mismatch", b"lecturas enlace interno"):
+            term.expect(term.send(prompt + b"\r"), "Lectura de agy denegada")
+            assert "Permiso de agy" not in term.screen.text()
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        term.expect(term.send(b"lecturas aisladas\r"), "a Lecturas del proyecto")
+        term.expect(term.send(b"n"), "Se rechazó una solicitud")
+        project.rename(root / "moved")
+        project.symlink_to(root / "moved")
+        term.expect(term.send(b"lecturas\r"), "ahora resuelve a otra ruta")
+        term.send(b"\x1bq")
+        term.finish(0)
 
 
 def interrupted(binary, root):
