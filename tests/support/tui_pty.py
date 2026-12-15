@@ -686,6 +686,93 @@ def resume_deletion_cleanup(binary, root):
         term.finish(0)
 
 
+def git_status(binary, root):
+    first, second, outside = (root / name for name in ("first", "second", "outside"))
+    for directory in (first, second, outside):
+        directory.mkdir()
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+    def git(directory, *command):
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                        "-c", "core.fsmonitor=false",
+                        "-c", "user.name=Orch Test", "-c", "user.email=orch@example.invalid",
+                        *command], cwd=directory, env=env, check=True, capture_output=True, timeout=5)
+
+    git(first, "init", "-q", "-b", "rama-uno")
+    git(second, "init", "-q", "-b", "rama-dos")
+    (first / "tracked").write_text("primero")
+    (first / "old").write_text("nombre anterior")
+    git(first, "add", ".")
+    git(first, "commit", "-qm", "Synthetic seed")
+    hook = root / "fsmonitor"
+    hook.write_text("#!/bin/sh\n: > fsmonitor-fired\n")
+    hook.chmod(0o700)
+    git(first, "config", "core.fsmonitor", hook)
+    args = fake_provider(root) + ["--cwd", first]
+    with Terminal(binary, root, args, env={**env, "GIT_WORK_TREE": str(outside),
+                                           "GIT_DIR": str(second / ".git")}) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\t\tprimera\r"), "Git rama-uno · sin cambios")
+        (first / "tracked").write_text("modificado")
+        (first / "new\npath").touch()
+        git(first, "mv", "old", "renamed")
+        term.expect(0, "Git rama-uno · 2 cambios · 1 sin seguimiento")
+        term.expect(term.send(b"\x0e\x1b[C\t\tsegunda\t\x15" + os.fsencode(second) + b"\r"),
+                    "Git rama-dos · sin cambios")
+        assert "Git rama-uno" not in term.screen.text()
+        term.expect(term.send(b"\x0e\t\tfuera\t\x15" + os.fsencode(outside) + b"\r"),
+                    str(outside), "Mensaje")
+        assert "Git rama-dos" not in term.screen.text()
+        git(first, "switch", "--detach", "-q")
+        term.expect(term.send(b"\x1b[1;3B"), "Git HEAD separado", "2 cambios")
+        assert not (first / "fsmonitor-fired").exists()
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def slow_git_status(binary, root):
+    programs = root / "bin"
+    programs.mkdir()
+    fast = root / "fast"
+    fast.mkdir()
+    git = programs / "git"
+    git.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, signal, time\n"
+        "from pathlib import Path\n"
+        "if Path.cwd().name == 'fast':\n"
+        "    print('# branch.head rama-rapida')\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "Path('git-pid').write_text(str(os.getpid()))\n"
+        "time.sleep(12)\n"
+    )
+    git.chmod(0o700)
+    args = fake_provider(root)
+    with Terminal(binary, root, args, env={**os.environ, "PATH": f"{programs}:{os.environ['PATH']}"}) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\r"), "Mensaje")
+        marker = root / "git-pid"
+        deadline = time.monotonic() + 3
+        while (not marker.is_file() or not marker.stat().st_size) and time.monotonic() < deadline:
+            term.read(.01)
+        pid = int(marker.read_text())
+        term.expect(term.send(b"borrador git"), "borrador git")
+        assert Path(f"/proc/{pid}").exists()
+        term.expect(0, "Git no disponible", "borrador git")
+        stopped(pid)
+        marker.unlink(missing_ok=True)
+        deadline = time.monotonic() + 4
+        while (not marker.is_file() or not marker.stat().st_size) and time.monotonic() < deadline:
+            term.read(.01)
+        running = int(marker.read_text())
+        term.expect(term.send(b"\x0e\t\trapida\t\x15" + os.fsencode(fast) + b"\r"),
+                    "Git rama-rapida · sin cambios", "rapida")
+        stopped(running)
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="orch-tui-test-") as temporary:
         globals()[sys.argv[2]](sys.argv[1], Path(temporary))

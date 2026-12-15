@@ -92,3 +92,13 @@ async fn confirmed_session_deletion_removes_only_the_selected_session() {
 async fn restarting_finishes_a_pending_session_deletion() {
     pty("resume_deletion_cleanup").await;
 }
+
+#[tokio::test]
+async fn git_status_follows_the_selected_session_and_refreshes_after_edits() {
+    pty("git_status").await;
+}
+
+#[tokio::test]
+async fn slow_git_status_does_not_block_input_and_is_reaped() {
+    pty("slow_git_status").await;
+}

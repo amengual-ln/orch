@@ -295,7 +295,7 @@ async fn supervise(
         .await
         .unwrap_or_default();
     tail(&mut diagnostic, &bytes);
-    tracing::info!(pid, code = status.code(), "process reaped");
+    tracing::debug!(pid, code = status.code(), "process reaped");
     Ok(Output {
         status,
         stop,
