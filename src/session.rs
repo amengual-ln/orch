@@ -139,6 +139,7 @@ enum Command {
         reply: oneshot::Sender<Result<u64, CommandError>>,
     },
     Cancel(oneshot::Sender<Result<(), CommandError>>),
+    Delete(oneshot::Sender<Result<Option<String>>>),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -228,6 +229,17 @@ impl Session {
         response.await.map_err(|_| CommandError::Closed)?
     }
 
+    pub fn request_deletion(&self) -> Result<oneshot::Receiver<Result<Option<String>>>> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .try_send(Command::Delete(reply))
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => CommandError::QueueFull,
+                mpsc::error::TrySendError::Closed(_) => CommandError::Closed,
+            })?;
+        Ok(response)
+    }
+
     /// Ask the controller to stop accepting work and close after cleaning up its process.
     pub fn close(&self) {
         self.close.send_replace(true);
@@ -242,6 +254,12 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    pub fn forget_closed(&mut self, id: &str) {
+        self.entries.retain(|(session, _)| {
+            session.id() != id || session.inspect(|snapshot| snapshot.status) != Status::Closed
+        });
+    }
+
     pub async fn restore(
         path: PathBuf,
         runner: impl Fn(&Provider, PathBuf) -> Result<Runner>,
@@ -492,6 +510,24 @@ async fn control(
                 let _ = reply.send(Ok(()));
                 continue;
             }
+            Command::Delete(reply) => {
+                if reply.is_closed() {
+                    continue;
+                }
+                let result = match &journal {
+                    Some(journal) => journal.delete().await,
+                    None => Err(anyhow!("session is not persisted")),
+                };
+                let deleted = result.is_ok();
+                if deleted {
+                    state.send_modify(|snapshot| snapshot.status = Status::Closed);
+                }
+                let _ = reply.send(result);
+                if deleted {
+                    break;
+                }
+                continue;
+            }
         };
         if reply.is_closed() {
             continue;
@@ -566,6 +602,9 @@ async fn control(
                         Some(Command::Cancel(reply)) => {
                             cancel_turn(state, &cancel);
                             let _ = reply.send(Ok(()));
+                        }
+                        Some(Command::Delete(reply)) => {
+                            let _ = reply.send(Err(CommandError::Busy.into()));
                         }
                         None => {
                             close_requested = true;

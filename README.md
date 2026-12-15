@@ -38,6 +38,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `PgUp` / `PgDn` | Desplazar el historial |
 | `Esc` | Cancelar el turno activo de esa sesión |
 | `Ctrl+n` | Crear una sesión |
+| `Ctrl+d` | Eliminar del disco la sesión seleccionada, con confirmación |
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
@@ -55,6 +56,8 @@ Orch ejecuta `agy acp --sandbox` con un perfil privado por sesión bajo `.orch/s
 La TUI guarda los mensajes, las respuestas, la actividad y los metadatos de cada sesión en archivos privados bajo `.orch/sessions/` en el directorio desde el que arrancaste Orch. Volvé a arrancar desde el mismo directorio para recuperar las sesiones. Una instancia de la TUI tiene acceso exclusivo a ese almacén.
 
 Si Orch se cerró durante un turno, al reiniciar verás el historial guardado y el turno marcado como interrumpido. Enviá un mensaje para reanudar la conversación con el proveedor. Si el proveedor ya no puede recuperarla, el error queda visible en el historial. Los borradores, el scroll y las autorizaciones de lectura de agy se reinician con la TUI.
+
+Para eliminar la sesión seleccionada, presioná **Ctrl+d** y confirmá con **y**. **Esc** vuelve a la conversación. Si hay un turno activo, podés cancelarlo con **Esc** desde la conversación o esperar a que termine. La eliminación borra el historial de Orch y, para agy, también su perfil local. Los datos que conserve el proveedor se gestionan desde ese proveedor.
 
 El almacén puede contener información sensible de los proyectos que usás. Los journals tienen una cabecera con versión y registros JSONL por turno y evento. Orch puede recuperar una última línea sin terminar. Si encuentra una línea completa inválida o una versión que desconoce, informa qué archivo falló. Una lectura de un archivo del almacén solicitada por agy requiere aprobación individual, incluso si activaste las lecturas del proyecto.
 

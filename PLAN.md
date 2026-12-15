@@ -210,6 +210,7 @@ Estas etapas preservan la visión original; se detallarán al terminar la TUI m�
 
 - [x] Guardar los metadatos y eventos normalizados de la TUI bajo `.orch/sessions/` en el cwd de arranque. Cada sesión tiene un journal JSONL con cabecera de versión 1. Al restaurar, Orch descarta una última línea sin salto de línea y conserva los registros completos.
 - [x] Restaurar las sesiones y registrar como interrumpido cualquier turno que quedó abierto. Enviar un nuevo mensaje reanuda con el mismo ID del proveedor cuando se llegó a guardar. Los errores de reanudación quedan visibles.
+- [x] Eliminar la sesión seleccionada con `Ctrl+d` y confirmación explícita. Se borran el journal y el perfil local de agy una vez terminado el turno. Una limpieza interrumpida se retoma al iniciar Orch.
 - Se verificó la reanudación desde la TUI con Codex 0.177.4 y agy 1.5.29. Ambos recordaron su marcador después de reiniciar Orch. agy necesita su perfil privado por sesión para recuperar la conversación. Las autorizaciones de lectura se vuelven a pedir al reiniciar.
 - Agregar `~/.config/orch/config.toml` para proveedor, políticas verificadas, timeout y rutas. Los flags extra no pueden invalidar silenciosamente la política de permisos elegida.
 - Integrar Claude con fixtures y pruebas de lanzamiento/reanudación. Verificar `--include-partial-messages` si se necesitan deltas; ampliar el contrato de runners solo cuando sus diferencias reales lo requieran.

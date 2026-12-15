@@ -14,7 +14,7 @@ use orch::{
     session::{Provider, Status, Turn},
 };
 
-use super::{App, Conversation, Create};
+use super::{App, Conversation, Create, Deletion};
 
 const ACCENT: Color = Color::Cyan;
 const PANEL_BACKGROUND: Color = Color::Indexed(235);
@@ -109,6 +109,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
 
     let mut status = match (app.views.is_empty(), area.width) {
+        (false, 73..) => "Ctrl+n nueva   Ctrl+d eliminar   Alt+↑/↓ sesiones   PgUp/PgDn historial",
         (false, 54..) => "Ctrl+n nueva   Alt+↑/↓ sesiones   PgUp/PgDn historial",
         (false, 32..) => "Ctrl+n nueva   Alt+↑/↓ sesiones",
         _ => "Ctrl+n nueva",
@@ -126,7 +127,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             frame,
             active,
             view,
-            app.create.is_none(),
+            app.create.is_none() && app.deletion.is_none(),
             shared_cwd,
             SPINNER[app.spinner],
         );
@@ -144,10 +145,60 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             active,
         );
     }
+    if let Some(notice) = &app.deletion_notice {
+        status = visible(notice);
+    }
     frame.render_widget(Paragraph::new(status).style(surface(PANEL_BACKGROUND)), bar);
     if let Some(create) = &app.create {
         draw_create(frame, area, create);
     }
+    if let Some(deletion) = &app.deletion
+        && let Some(view) = app.views.get(app.selected)
+    {
+        draw_deletion(frame, area, deletion, view);
+    }
+}
+
+fn draw_deletion(frame: &mut Frame, area: Rect, deletion: &Deletion, view: &Conversation) {
+    let width = area.width.min(62);
+    let height = area.height.min(9);
+    let modal = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let alias: String = visible(view.session.alias())
+        .chars()
+        .take(usize::from(width.saturating_sub(4)))
+        .collect();
+    let description = if matches!(view.session.provider(), Provider::Agy { .. }) {
+        "Se borrarán el historial local y el perfil de agy."
+    } else {
+        "Se borrará el historial local."
+    };
+    let action = match deletion {
+        Deletion::Confirm => "y Eliminar   Esc Volver",
+        Deletion::Pending(_) => "Eliminando…",
+    };
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::styled(alias, Style::default().bold()),
+            Line::from(description),
+            Line::from(action),
+        ])
+        .block(
+            panel(
+                "Eliminar sesión",
+                Style::default().fg(Color::Yellow),
+                Padding::new(2, 2, 1, 0),
+            )
+            .style(surface(PANEL_BACKGROUND)),
+        )
+        .wrap(Wrap { trim: true }),
+        modal,
+    );
 }
 
 fn draw_permission(

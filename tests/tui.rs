@@ -82,3 +82,13 @@ async fn journal_rejects_concurrent_writers_and_unsupported_versions() {
 async fn saved_agy_profiles_do_not_extend_or_persist_workspace_read_grants() {
     pty("journal_read_permission").await;
 }
+
+#[tokio::test]
+async fn confirmed_session_deletion_removes_only_the_selected_session() {
+    pty("delete_session").await;
+}
+
+#[tokio::test]
+async fn restarting_finishes_a_pending_session_deletion() {
+    pty("resume_deletion_cleanup").await;
+}

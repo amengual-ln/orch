@@ -602,6 +602,90 @@ def journal_read_permission(binary, root):
         term.finish(0)
 
 
+def delete_session(binary, root):
+    (root / "PLAN.md").write_text("SYNTHETIC")
+    args = fake_provider(root)
+    sessions = root / ".orch/sessions"
+    keep = sessions / "session-1.jsonl"
+    journal = sessions / "session-2.jsonl"
+    profile = sessions / "session-2.agy"
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\t\tconservar\r"), "conservar", "Ctrl+d eliminar")
+        term.expect(term.send(b"\x0e\x1b[C\t\tborrar\r"), "borrar", "Mensaje")
+        term.expect(term.send(b"wait\r"), "Permiso de agy")
+        term.expect(term.send(b"\x04"), "Cancelá el turno")
+        assert "Eliminar sesión" not in term.screen.text()
+        term.expect(term.send(b"\x1b"), "Turno cancelado")
+        assert journal.is_file() and profile.is_dir()
+
+        term.expect(term.send(b"\x04"), "Eliminar sesión", "borrar", "y Eliminar", "Esc Volver")
+        term.send(b"\x1b[200~y\x1b[201~\r")
+        term.expect(term.resize(101, 24), "Eliminar sesión")
+        assert journal.is_file() and profile.is_dir()
+        term.expect(term.send(b"\x1b"), "Turno cancelado", "Mensaje")
+        assert "Eliminar sesión" not in term.screen.text()
+        assert journal.is_file() and profile.is_dir()
+
+        # A failed rename leaves the original session usable and on disk.
+        marker = journal.with_suffix(".deleting")
+        marker.mkdir()
+        term.expect(term.send(b"\x04"), "Eliminar sesión")
+        term.expect(term.send(b"y"), "No se pudo eliminar la sesión")
+        assert journal.is_file() and profile.is_dir()
+        marker.rmdir()
+        term.expect(term.send(b"\x04"), "Eliminar sesión")
+        term.expect(term.send(b"y"), "conservar", "Sesión eliminada de Orch.")
+        assert "borrar" not in term.screen.text()
+        assert keep.is_file() and not journal.exists() and not profile.exists()
+        assert (root / "PLAN.md").read_text() == "SYNTHETIC"
+        term.send(b"\x1bq")
+        term.finish(0)
+
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "conservar", "Mensaje")
+        assert "borrar" not in term.screen.text()
+        term.expect(term.send(b"\x04"), "Eliminar sesión", "conservar")
+        term.expect(term.send(b"y"), "Creá una sesión con Ctrl+n")
+        assert not keep.exists()
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def resume_deletion_cleanup(binary, root):
+    args = fake_provider(root)
+    sessions = root / ".orch/sessions"
+    profile = sessions / "session-1.agy"
+    journal = sessions / "session-1.jsonl"
+    backup = root / "synthetic-profile"
+    marker = journal.with_suffix(".deleting")
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\x1b[C\t\tlimpiar\r"), "limpiar", "Mensaje")
+        term.expect(term.send(b"primer agy\r"), "RESPUESTA", "Lista · reanuda")
+        profile.rename(backup)
+        profile.write_text("SYNTHETIC BLOCKER")
+        term.expect(term.send(b"\x04"), "Eliminar sesión")
+        term.expect(term.send(b"y"), "Limpieza pendiente", "Creá una sesión con Ctrl+n")
+        assert marker.is_file() and not journal.exists()
+        term.send(b"\x1bq")
+        term.finish(0)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Creá una sesión con Ctrl+n")
+        assert marker.is_file()
+        term.expect(term.send(b"\x0e\t\tnueva\r"), "nueva", "Mensaje")
+        assert (sessions / "session-2.jsonl").is_file()
+        term.send(b"\x1bq")
+        term.finish(0)
+    profile.unlink()
+    backup.rename(profile)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "nueva", "Mensaje")
+        assert not marker.exists() and not profile.exists() and not journal.exists()
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="orch-tui-test-") as temporary:
         globals()[sys.argv[2]](sys.argv[1], Path(temporary))

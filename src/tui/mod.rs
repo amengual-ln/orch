@@ -35,7 +35,11 @@ use ratatui::{
     layout::{Position, Rect},
     text::Line,
 };
-use tokio::{sync::watch, task::JoinHandle, time};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+    time,
+};
 
 pub struct Options {
     pub cwd: PathBuf,
@@ -276,6 +280,11 @@ impl Conversation {
     }
 }
 
+enum Deletion {
+    Confirm,
+    Pending(oneshot::Receiver<Result<Option<String>>>),
+}
+
 struct App {
     options: Options,
     sessions: Sessions,
@@ -283,11 +292,13 @@ struct App {
     selected: usize,
     spinner: usize,
     create: Option<Create>,
+    deletion: Option<Deletion>,
+    deletion_notice: Option<String>,
 }
 
 impl App {
     fn mouse(&mut self, mouse: MouseEvent) -> (bool, Option<String>) {
-        if self.create.is_some() {
+        if self.create.is_some() || self.deletion.is_some() {
             return (false, None);
         }
         let Some(active) = self.views.get_mut(self.selected) else {
@@ -308,6 +319,32 @@ impl App {
         (false, None)
     }
 
+    fn refresh_deletion(&mut self) -> bool {
+        let Some(Deletion::Pending(response)) = &mut self.deletion else {
+            return false;
+        };
+        let outcome = match response.try_recv() {
+            Ok(outcome) => outcome,
+            Err(oneshot::error::TryRecvError::Empty) => return false,
+            Err(error) => Err(error.into()),
+        };
+        self.deletion = None;
+        match outcome {
+            Ok(notice) => {
+                let mut view = self.views.remove(self.selected);
+                view.model.shutdown();
+                self.sessions.forget_closed(view.session.id());
+                self.selected = self.selected.min(self.views.len().saturating_sub(1));
+                self.deletion_notice =
+                    Some(notice.unwrap_or_else(|| "Sesión eliminada de Orch.".into()));
+            }
+            Err(error) => {
+                self.deletion_notice = Some(format!("No se pudo eliminar la sesión: {error}"));
+            }
+        }
+        true
+    }
+
     async fn handle(&mut self, input: Event) -> bool {
         let key = match &input {
             Event::Key(key) if key.kind != KeyEventKind::Release => Some(*key),
@@ -319,6 +356,29 @@ impl App {
             .is_some_and(|key| key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::ALT)
         {
             return false;
+        }
+        self.deletion_notice = None;
+        if self.deletion.is_some() {
+            if matches!(self.deletion, Some(Deletion::Confirm)) {
+                match key {
+                    Some(key) if key.code == KeyCode::Esc => self.deletion = None,
+                    Some(KeyEvent {
+                        code: KeyCode::Char('y'),
+                        modifiers: KeyModifiers::NONE,
+                        kind: KeyEventKind::Press,
+                        ..
+                    }) => match self.views[self.selected].session.request_deletion() {
+                        Ok(response) => self.deletion = Some(Deletion::Pending(response)),
+                        Err(error) => {
+                            self.deletion = None;
+                            self.deletion_notice =
+                                Some(format!("No se pudo eliminar la sesión: {error}"));
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            return true;
         }
         if let Some(create) = &mut self.create {
             match key.map(|key| key.code) {
@@ -368,6 +428,20 @@ impl App {
             return true;
         };
         match key {
+            Some(key) if control(key, 'd') && key.kind == KeyEventKind::Press => {
+                if active.pending.is_some()
+                    || active
+                        .session
+                        .inspect(|s| matches!(s.status, Status::Running | Status::Cancelling))
+                {
+                    active.notice =
+                        "Cancelá el turno o esperá a que termine antes de eliminar.".into();
+                } else {
+                    active.notice.clear();
+                    active.selection.clear();
+                    self.deletion = Some(Deletion::Confirm);
+                }
+            }
             Some(key) if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Down => {
                 active.shown_permission = None;
                 active.history_area = Rect::default();
@@ -458,6 +532,8 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
         selected: 0,
         spinner: 0,
         create: None,
+        deletion: None,
+        deletion_notice: None,
     };
     let mut ticks = time::interval(Duration::from_millis(40));
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -469,6 +545,7 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                 _ = signal.wait_for(|value| *value) => return Ok(true),
                 _ = ticks.tick() => {}
             }
+            dirty |= app.refresh_deletion();
             for conversation in &mut app.views {
                 dirty |= conversation.refresh().await;
             }
