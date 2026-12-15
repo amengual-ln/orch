@@ -273,12 +273,13 @@ def flow(binary, root):
 
         (agy / "continue").touch()
         term.send(b"\x1b[1;3B")
-        term.expect(term.resize(103, 24), "beta", "PLAN-LEIDO", "Fixture Agy (High)")
+        term.expect(term.resize(103, 24), "beta", "PLAN-LEIDO", "Fixture Agy (High)", "Lista · reanuda")
         assert "Respondiendo" not in term.screen.text()
-        term.send(b"\x1b[200~uno\x1b[201~\x0adosx\x7f\r")
+        mark = term.send(b"\x1b[200~uno\x1b[201~\x0adosx\x7f\r")
         resumed = requests(agy, 2, term)[1]
         assert resumed["prompt"] == "uno\ndos"
         assert resumed["resumed"]
+        term.expect(mark, "RESPUESTA", "Lista · reanuda")
         term.send(b"fail\r")
         requests(agy, 3, term)
         term.expect(term.resize(104, 24), "Error", "error de prueba")
