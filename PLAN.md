@@ -215,7 +215,7 @@ Estas etapas preservan la visión original; se detallarán al terminar la TUI m�
 - Agregar `~/.config/orch/config.toml` para proveedor, políticas verificadas, timeout y rutas. Los flags extra no pueden invalidar silenciosamente la política de permisos elegida.
 - Integrar Claude con fixtures y pruebas de lanzamiento/reanudación. Verificar `--include-partial-messages` si se necesitan deltas; ampliar el contrato de runners solo cuando sus diferencias reales lo requieran.
 - Cada proveedor debe superar las mismas pruebas de continuidad, cwd, errores, permisos y cancelación.
-- Agregar rama y `git status --short` por cwd sin bloquear la UI.
+- [x] Mostrar la rama y un resumen del estado Git del cwd de la sesión seleccionada. La consulta usa la salida porcelain de `git status` en segundo plano y se cancela al cambiar de directorio o cerrar la TUI.
 - [x] Documentar la compilación, la instalación desde el código fuente y el uso de un binario de GitHub Releases. [Guía de compilación e instalación](README.md#compilar-e-instalar)
 
 ### Fase 5 — Contexto entre sesiones y MCP

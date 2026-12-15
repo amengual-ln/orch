@@ -1,4 +1,5 @@
 mod draft;
+mod git;
 mod model;
 mod selection;
 mod view;
@@ -288,6 +289,7 @@ enum Deletion {
 struct App {
     options: Options,
     sessions: Sessions,
+    git: git::Git,
     views: Vec<Conversation>,
     selected: usize,
     spinner: usize,
@@ -528,6 +530,7 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     let mut app = App {
         options,
         sessions,
+        git: git::Git::default(),
         views: restored.into_iter().map(Conversation::new).collect(),
         selected: 0,
         spinner: 0,
@@ -571,6 +574,8 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                     return Ok(false);
                 }
             }
+            let cwd = app.views.get(app.selected).map(|view| view.session.cwd());
+            dirty |= app.git.refresh(cwd).await;
             let spinner = (started.elapsed().as_millis() / 120 % view::SPINNER.len() as u128) as usize;
             if app.spinner != spinner {
                 app.spinner = spinner;
@@ -586,7 +591,7 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     .await;
     drop(terminal);
     drop(restore);
-    let shutdown = app.sessions.shutdown().await;
+    let (shutdown, ()) = tokio::join!(app.sessions.shutdown(), app.git.shutdown());
     for view in &mut app.views {
         view.model.shutdown();
     }

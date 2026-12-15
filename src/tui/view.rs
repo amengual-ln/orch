@@ -127,6 +127,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             frame,
             active,
             view,
+            app.git.label(),
             app.create.is_none() && app.deletion.is_none(),
             shared_cwd,
             SPINNER[app.spinner],
@@ -281,6 +282,7 @@ fn draw_active(
     frame: &mut Frame,
     area: Rect,
     view: &mut Conversation,
+    git_label: Option<&str>,
     editing: bool,
     shared_cwd: bool,
     spinner: char,
@@ -320,11 +322,15 @@ fn draw_active(
                 .min(usize::from((area.height / 2).max(5 + extra))) as u16
         },
     );
+    let git_label = git_label.filter(|_| area.height.saturating_sub(input_height) >= 6);
+    let detail_height = 2 + u16::from(git_label.is_some());
     let [detail, history, input] = Layout::vertical([
         Constraint::Length(if description.is_some() {
-            area.height.saturating_sub(input_height + 3).min(2)
+            area.height
+                .saturating_sub(input_height + 3)
+                .min(detail_height)
         } else {
-            2
+            detail_height
         }),
         Constraint::Min(1),
         Constraint::Length(input_height),
@@ -363,7 +369,7 @@ fn draw_active(
     } else {
         format!("  {model}{state}")
     };
-    let detail_text = vec![
+    let mut detail_text = vec![
         Line::from(vec![
             Span::styled(provider, Style::default().bold()),
             Span::raw(metadata),
@@ -374,6 +380,9 @@ fn draw_active(
             visible(&view.session.cwd().display().to_string()),
         )),
     ];
+    if let Some(git) = git_label {
+        detail_text.push(Line::from(visible(git)));
+    }
     frame.render_widget(
         Paragraph::new(detail_text).block(Block::new().padding(Padding::horizontal(2))),
         detail,
