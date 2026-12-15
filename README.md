@@ -7,25 +7,51 @@ Orquestador de agentes de código locales, orientado a una TUI manejada desde el
 ## Requisitos
 
 - Linux.
-- Rust y Cargo **1.100 o posterior**, edición 2024. La versión mínima verificada es 1.100.0; `Cargo.lock` fija las dependencias del binario.
-- Python 3 para las pruebas offline de procesos, usando solo su biblioteca estándar.
-- Para la TUI de agy, necesitás un CLI autenticado que admita `agy acp` y `--gemini-dir`. Se verificó con `agy 1.5.22`. Para los smoke tests headless se verificó `codex-cli 0.172.0` y `agy 1.5.17`.
+- Instalá y autenticá por separado los proveedores que quieras usar. Orch busca `codex` y `agy` en el `PATH`. Podés indicar otras rutas con `--codex-bin` y `--agy-bin`.
+- Para la TUI de agy, usá una versión que admita `agy acp` y `--gemini-dir`. La reanudación de sesiones se verificó con agy 1.5.29 y Codex 0.177.4. Para los smoke tests headless se verificaron Codex 0.172.0 y agy 1.5.17.
 
-Con rustup podés instalar la misma versión que usa CI y sus componentes de desarrollo:
+## Compilar e instalar
+
+Para compilar desde el código fuente, necesitás Rust y Cargo **1.100 o posterior**. `Cargo.lock` fija las dependencias del binario. Si usás rustup, podés instalar el toolchain de CI con `rustup toolchain install 1.100.0` y usar `cargo +1.100.0` en los comandos de abajo.
+
+Cloná el repositorio y compilá el binario optimizado.
 
 ```sh
-rustup toolchain install 1.100.0 --component rustfmt,clippy,llvm-tools-preview
+git clone https://github.com/amengual-ln/orch.git
+cd orch
+cargo build --release --locked
+./target/release/orch --version
 ```
+
+Instalá el comando con Cargo desde la raíz del repositorio.
+
+```sh
+cargo install --path . --locked
+orch --version
+```
+
+Si tu terminal no encuentra `orch`, agregá al `PATH` el directorio `bin` de la instalación de Cargo. Por defecto es `$HOME/.cargo/bin`. [Referencia de cargo install](https://doc.rust-lang.org/cargo/commands/cargo-install.html)
+
+### Binario de GitHub Releases
+
+Si una versión ofrece un binario en [GitHub Releases](https://github.com/amengual-ln/orch/releases), descargá el que corresponda a tu arquitectura de Linux. Desde el directorio donde descargaste o extrajiste el ejecutable `orch`, instalalo en un directorio de tu usuario.
+
+```sh
+install -Dm755 ./orch "$HOME/.local/bin/orch"
+"$HOME/.local/bin/orch" --version
+```
+
+Agregá `$HOME/.local/bin` al `PATH` para usar el comando `orch`. Una descarga que diga **Source code** contiene el código fuente y se compila con los pasos de arriba. [Cómo funcionan las releases de GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
 
 ## Usar la TUI
 
-Ejecutá este comando desde el repositorio.
+Ejecutá `orch` desde el directorio donde querés guardar los logs y las sesiones de Orch. Ese directorio aparece como valor inicial en el formulario. `--cwd <ruta>` permite elegir otro valor inicial.
+
+Durante el desarrollo, podés arrancar la TUI desde el repositorio.
 
 ```sh
 cargo run --locked
 ```
-
-Si instalaste el binario, ejecutá `orch` desde tu proyecto. El cwd de arranque aparece como valor inicial en el formulario. `--cwd <ruta>` permite elegir otro valor inicial.
 
 Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas ←/→. Usá **↑/↓** o **Tab** para recorrer los campos y **Enter** para crearla. Si dejás vacío el modelo, se usa el predeterminado del proveedor. Si dejás el alias vacío, Orch genera uno con el directorio, el proveedor y un sufijo corto, por ejemplo `tuiharnes-codex-3bf56ad2`. **Ctrl+u** borra el campo de texto activo. Los directorios pueden coincidir; la TUI indica cuándo comparten el mismo cwd.
 
@@ -64,6 +90,12 @@ El almacén puede contener información sensible de los proyectos que usás. Los
 Los logs operativos van a `.orch/orch.log` desde el cwd de arranque. La CLI headless de `--smoke-test` sigue disponible y usa sesiones en memoria.
 
 ## Compilar y verificar
+
+Para las pruebas offline necesitás Python 3 con su biblioteca estándar. Con rustup podés preparar el toolchain y los componentes que usa CI.
+
+```sh
+rustup toolchain install 1.100.0 --component rustfmt,clippy,llvm-tools-preview
+```
 
 ```sh
 cargo check --locked
