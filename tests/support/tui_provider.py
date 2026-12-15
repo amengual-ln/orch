@@ -28,7 +28,8 @@ def wait_for_release():
 
 def acp():
     assert args[:3] == ["acp", "--sandbox", "--gemini-dir"] and len(args) == 4
-    settings = json.loads((Path(args[3]) / "antigravity-cli/settings.json").read_text())
+    profile = Path(args[3]) / "antigravity-cli"
+    settings = json.loads((profile / "settings.json").read_text())
     assert settings["toolPermission"] == "strict"
     assert settings["allowNonWorkspaceAccess"] is False
     assert "allow" not in settings.get("permissions", {})
@@ -73,10 +74,12 @@ def acp():
     assert request["params"]["mcpServers"] == []
     if request["method"] == "session/resume":
         assert request["params"]["sessionId"] == session
+        assert (profile / "synthetic-conversation").read_text() == session
         resumed = True
         reply(request, result={"configOptions": model_config()})
     else:
         assert request["method"] == "session/new"
+        (profile / "synthetic-conversation").write_text(session)
         reply(request, result={"sessionId": session, "configOptions": model_config()})
     request = receive()
     assert request["method"] == "session/set_mode"
@@ -134,6 +137,7 @@ def acp():
             "lecturas mismatch": [("read_file", "read", "uno.txt", "reject")],
             "lecturas enlace interno": [("read_file", "read", private_skill, "reject")],
             "lecturas aisladas": [("read_file", "read", "uno.txt", "reject")],
+            "lecturas historial": [("read_file", "read", ".orch/sessions/session-1.jsonl", "once")],
         }[prompt]):
             path = Path.cwd() / file
             tool = {"toolCallId": f"workspace-{i}", "name": name, "kind": kind,
@@ -208,6 +212,11 @@ elif prompt == "fail":
     event(type="error", message="error de prueba")
     sys.exit(0)
 
-text = "\n".join(f"LINE-{i:02}" for i in range(50)) if prompt == "long" else "RESPUESTA"
+if prompt == "long":
+    text = "\n".join(f"LINE-{i:02}" for i in range(50))
+elif prompt == "disk full":
+    text = "RESPUESTA" * (36 * 1024)
+else:
+    text = "RESPUESTA"
 event(type="item.completed", item={"type": "agent_message", "id": "m", "text": text})
 event(type="turn.completed")

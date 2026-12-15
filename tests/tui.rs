@@ -62,3 +62,23 @@ async fn selection_copies_only_history_to_the_terminal_clipboard() {
 async fn workspace_read_grants_stay_in_the_session_and_preserve_path_checks() {
     pty("workspace_reads").await;
 }
+
+#[tokio::test]
+async fn restarting_restores_sessions_and_repairs_an_interrupted_turn() {
+    pty("persistence").await;
+}
+
+#[tokio::test]
+async fn journal_failure_is_visible_and_prevents_unsaved_turns() {
+    pty("journal_write_failure").await;
+}
+
+#[tokio::test]
+async fn journal_rejects_concurrent_writers_and_unsupported_versions() {
+    pty("journal_exclusive_and_versioned").await;
+}
+
+#[tokio::test]
+async fn saved_agy_profiles_do_not_extend_or_persist_workspace_read_grants() {
+    pty("journal_read_permission").await;
+}

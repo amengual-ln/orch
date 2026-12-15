@@ -221,6 +221,7 @@ fn indicator(status: Status) -> &'static str {
         Status::Running => "▶",
         Status::Cancelling => "…",
         Status::Error => "!",
+        Status::Interrupted => "!",
         Status::Closed => "×",
     }
 }
@@ -292,6 +293,7 @@ fn draw_active(
         Status::Idle => " · Lista",
         Status::Running | Status::Cancelling => "",
         Status::Error => " · Error",
+        Status::Interrupted => " · Interrumpida",
         Status::Closed => " · Cerrada",
     };
     let compact = area.width < 44;
@@ -357,6 +359,7 @@ fn draw_active(
                         AgentEvent::TurnCompleted { .. }
                             | AgentEvent::TurnFailed { .. }
                             | AgentEvent::TurnCancelled
+                            | AgentEvent::TurnInterrupted
                     )
                 ) {
                     view.completed_turns += 1;
@@ -490,6 +493,7 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
                 AgentEvent::TurnFailed { .. }
                     | AgentEvent::TurnCancelled
                     | AgentEvent::TurnCompleted { .. }
+                    | AgentEvent::TurnInterrupted
             )
         )
     {
@@ -533,6 +537,9 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
         }
         Some(AgentEvent::TurnCancelled) => {
             lines.push(Line::styled("Turno cancelado", Color::Yellow))
+        }
+        Some(AgentEvent::TurnInterrupted) => {
+            lines.push(Line::styled("Turno interrumpido", Color::Yellow))
         }
         Some(AgentEvent::TurnCompleted { final_text }) if !has_text && !final_text.is_empty() => {
             lines.extend(

@@ -230,8 +230,10 @@ async fn main() -> ExitCode {
             Some(mode) => smoke(args, mode, cancel.clone()).await.map(|()| false),
             None => {
                 let timeout = Duration::from_secs(args.timeout_secs);
+                let startup = std::env::current_dir()?;
                 let options = tui::Options {
-                    cwd: std::env::current_dir()?.join(args.cwd),
+                    cwd: startup.join(args.cwd),
+                    sessions: startup.join(".orch/sessions"),
                     codex: resolve_executable(args.codex_bin, "--codex-bin")?,
                     agy: resolve_executable(args.agy_bin, "--agy-bin")?,
                     timeout,

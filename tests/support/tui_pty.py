@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import signal
 import struct
@@ -81,13 +82,19 @@ class Screen:
 
 
 class Terminal:
-    def __init__(self, binary, directory, args=(), size=(100, 24), env=None, enhanced=False):
+    def __init__(self, binary, directory, args=(), size=(100, 24), env=None, enhanced=False,
+                 file_limit=None):
         self.master, self.slave = os.openpty()
         self.original = termios.tcgetattr(self.slave)
         self._size(*size)
+        def limit_file_size():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
+
         self.process = subprocess.Popen([binary, *args], cwd=directory,
                                         stdin=self.slave, stdout=self.slave, stderr=self.slave,
-                                        env=env)
+                                        env=env, restore_signals=file_limit is None,
+                                        preexec_fn=limit_file_size if file_limit is not None else None)
         self.output = bytearray()
         self.screen = Screen()
         self.enhanced = enhanced
@@ -469,6 +476,57 @@ def workspace_reads(binary, root):
         term.finish(0)
 
 
+def persistence(binary, root):
+    codex = root / os.fsdecode(b"codex-\xff")
+    codex_input = root / "codex-input"
+    agy = root / "agy"
+    for project in (codex, agy):
+        project.mkdir()
+    codex_input.symlink_to(codex)
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\tfixture-codex\talpha\t\x15" + os.fsencode(codex_input) + b"\r"), "alpha")
+        term.expect(term.send(b"primer codex\r"), "RESPUESTA", "Lista · reanuda")
+        term.expect(term.send(b"\x0e\x1b[C\tfixture-agy\tbeta\t\x15" + os.fsencode(agy) + b"\r"), "beta")
+        term.expect(term.send(b"primer agy\r"), "RESPUESTA", "Lista · reanuda")
+        term.send(b"\x1bq")
+        term.finish(0)
+
+    sessions = root / ".orch/sessions"
+    assert not (codex / ".orch").exists() and not (agy / ".orch").exists()
+    assert sessions.stat().st_mode & 0o077 == 0
+    journal = next(path for path in sessions.glob("*.jsonl") if b"primer codex" in path.read_bytes())
+    lines = journal.read_bytes().splitlines(keepends=True)
+    assert b"turn_completed" in lines[-1]
+    assert journal.stat().st_mode & 0o077 == 0
+    # Model a process crash after writing part of the terminal record.
+    journal.write_bytes(b"".join(lines[:-1]) + lines[-1][:len(lines[-1]) // 2])
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "alpha", "beta", "primer codex", "Turno interrumpido", "RESPUESTA")
+        assert len((codex / "requests").read_text().splitlines()) == 1
+        assert len((agy / "requests").read_text().splitlines()) == 1
+        term.expect(term.send(b"continuar codex\r"), "continuar codex", "Lista · reanuda")
+        resumed = requests(codex, 2, term)[1]
+        assert resumed["cwd"] == str(codex)
+        assert "tui-codex" in resumed["args"] and "--model=fixture-codex" in resumed["args"]
+        term.expect(term.send(b"\x1b[1;3B"), "primer agy", "RESPUESTA")
+        term.expect(term.send(b"continuar agy\r"), "continuar agy", "Lista · reanuda")
+        resumed = requests(agy, 2, term)[1]
+        assert resumed["resumed"] and resumed["model"] == "fixture-agy"
+        assert resumed["cwd"] == str(agy)
+        term.send(b"\x1bq")
+        term.finish(0)
+
+    # Another restart must read the repaired journal and keep the interruption.
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Turno interrumpido", "continuar codex", "Lista · reanuda")
+        sessions.rename(root / "moved")
+        term.expect(term.send(b"\x0e\r"), "No se pudo guardar la sesión")
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
 def interrupted(binary, root):
     for external in (True, False):
         with Terminal(binary, root, enhanced=external) as term:
@@ -478,6 +536,69 @@ def interrupted(binary, root):
             else:
                 term.send(b"\x03")
             term.finish(130)
+
+
+def journal_write_failure(binary, root):
+    args = fake_provider(root)
+    # Limit the journal while leaving room for the instrumented binary's coverage profile.
+    with Terminal(binary, root, args, file_limit=256 * 1024) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\r"), "Mensaje")
+        term.expect(term.send(b"disk full\r"), "No se pudo guardar el turno", "Error")
+        assert "Lista · reanuda" not in term.screen.text()
+        term.expect(term.send(b"otro turno\r"), "otro turno", "No se pudo guardar el turno")
+        assert len((root / "requests").read_text().splitlines()) == 1
+        term.send(b"\x1bq")
+        term.finish(0)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "disk full", "Turno interrumpido")
+        term.expect(term.send(b"continuar\r"), "continuar", "Lista · reanuda")
+        assert "tui-codex" in requests(root, 2, term)[1]["args"]
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def journal_exclusive_and_versioned(binary, root):
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\r"), "Mensaje")
+        with Terminal(binary, root, args) as other:
+            other.expect(0, b"no se pudo bloquear .orch/sessions")
+            other.finish(1)
+        term.send(b"\x1bq")
+        term.finish(0)
+    journal, = (root / ".orch/sessions").glob("*.jsonl")
+    version = json.loads(journal.read_text())
+    version["version"] += 1
+    unsupported = json.dumps(version) + "\n"
+    journal.write_text(unsupported)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, b"no admitida")
+        term.finish(1)
+    assert journal.read_text() == unsupported
+
+
+def journal_read_permission(binary, root):
+    for name in ("uno.txt", "dos.txt"):
+        (root / name).touch()
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n nueva")
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        term.expect(term.send(b"lecturas\r"), "a Lecturas del proyecto")
+        term.expect(term.send(b"a"), "RESPUESTA", "Lista · reanuda")
+        term.expect(term.send(b"lecturas historial\r"), "Acción sobre session-1.jsonl", "n Denegar")
+        assert "a Lecturas del proyecto" not in term.screen.text()
+        term.expect(term.send(b"y"), "Lista · reanuda")
+        term.send(b"\x1bq")
+        term.finish(0)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Lista · reanuda")
+        term.expect(term.send(b"lecturas\r"), "a Lecturas del proyecto")
+        term.expect(term.send(b"a"), "RESPUESTA", "Lista · reanuda")
+        term.send(b"\x1bq")
+        term.finish(0)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ use crossterm::{
 use orch::{
     agy::Agy,
     codex::Codex,
-    session::{CommandError, Runner, Session, Sessions, Status},
+    session::{CommandError, Provider, Runner, Session, Sessions, Status},
 };
 use ratatui::{
     Terminal,
@@ -39,9 +39,31 @@ use tokio::{sync::watch, task::JoinHandle, time};
 
 pub struct Options {
     pub cwd: PathBuf,
+    pub sessions: PathBuf,
     pub codex: PathBuf,
     pub agy: PathBuf,
     pub timeout: Duration,
+}
+
+impl Options {
+    fn runner(&self, provider: &Provider, cwd: PathBuf) -> Result<Runner> {
+        match provider {
+            Provider::Agy { model } => Ok(Runner::InteractiveAgy(
+                orch::session::InteractiveAgy::new(Agy {
+                    executable: self.agy.clone(),
+                    cwd,
+                    timeout: self.timeout,
+                    model: model.clone(),
+                })?,
+            )),
+            Provider::Codex { model } => Ok(Runner::Codex(Codex {
+                executable: self.codex.clone(),
+                cwd,
+                timeout: self.timeout,
+                model: model.clone(),
+            })),
+        }
+    }
 }
 
 struct RestoreTerminal {
@@ -128,24 +150,12 @@ impl Create {
     fn runner(&self, options: &Options) -> Result<Runner> {
         let model = self.fields[0].trim();
         let model = (!model.is_empty()).then(|| model.to_owned());
-        let cwd = PathBuf::from(&self.fields[2]);
-        if self.agy {
-            Ok(Runner::InteractiveAgy(orch::session::InteractiveAgy::new(
-                Agy {
-                    executable: options.agy.clone(),
-                    cwd,
-                    timeout: options.timeout,
-                    model,
-                },
-            )?))
+        let provider = if self.agy {
+            Provider::Agy { model }
         } else {
-            Ok(Runner::Codex(Codex {
-                executable: options.codex.clone(),
-                cwd,
-                timeout: options.timeout,
-                model,
-            }))
-        }
+            Provider::Codex { model }
+        };
+        options.runner(&provider, PathBuf::from(&self.fields[2]))
     }
 }
 
@@ -298,7 +308,7 @@ impl App {
         (false, None)
     }
 
-    fn handle(&mut self, input: Event) -> bool {
+    async fn handle(&mut self, input: Event) -> bool {
         let key = match &input {
             Event::Key(key) if key.kind != KeyEventKind::Release => Some(*key),
             Event::Paste(_) => None,
@@ -315,17 +325,20 @@ impl App {
                 Some(KeyCode::Esc) => self.create = None,
                 Some(KeyCode::Tab | KeyCode::Down) => create.field = (create.field + 1) % 4,
                 Some(KeyCode::BackTab | KeyCode::Up) => create.field = (create.field + 3) % 4,
-                Some(KeyCode::Enter) => match create
-                    .runner(&self.options)
-                    .and_then(|runner| self.sessions.create(&create.fields[1], runner))
-                {
-                    Ok(session) => {
-                        self.selected = self.views.len();
-                        self.views.push(Conversation::new(session));
-                        self.create = None;
+                Some(KeyCode::Enter) => {
+                    let result = match create.runner(&self.options) {
+                        Ok(runner) => self.sessions.create_saved(&create.fields[1], runner).await,
+                        Err(error) => Err(error),
+                    };
+                    match result {
+                        Ok(session) => {
+                            self.selected = self.views.len();
+                            self.views.push(Conversation::new(session));
+                            self.create = None;
+                        }
+                        Err(error) => create.error = Some(error.to_string()),
                     }
-                    Err(error) => create.error = Some(error.to_string()),
-                },
+                }
                 Some(KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')) if create.field == 0 => {
                     create.agy = !create.agy;
                 }
@@ -434,10 +447,14 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
         "la terminal informó un tamaño vacío"
     );
     restore.enable_keyboard_enhancement()?;
+    let (sessions, restored) = Sessions::restore(options.sessions.clone(), |provider, cwd| {
+        options.runner(provider, cwd)
+    })
+    .await?;
     let mut app = App {
         options,
-        sessions: Sessions::default(),
-        views: Vec::new(),
+        sessions,
+        views: restored.into_iter().map(Conversation::new).collect(),
         selected: 0,
         spinner: 0,
         create: None,
@@ -473,7 +490,7 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                 if matches!(&input, Event::Key(key) if key.kind != KeyEventKind::Release && control(*key, 'c')) {
                     return Ok(true);
                 }
-                if !app.handle(input) {
+                if !app.handle(input).await {
                     return Ok(false);
                 }
             }
