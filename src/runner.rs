@@ -18,6 +18,7 @@ pub struct TurnResult {
 }
 
 pub(crate) type TurnFailure = (FailureKind, String);
+pub(crate) const STDERR_DIAGNOSTIC: &str = "; stderr (last 16 KiB): ";
 
 pub(crate) trait TurnParser {
     const REPORT_FAILURE_ON_NONZERO: bool = false;
@@ -99,7 +100,7 @@ pub(crate) async fn turn<P: TurnParser>(
                 result.map_err(|(kind, mut message)| {
                     // The structured permission failure already carries the diagnostic.
                     if kind != FailureKind::Permission && !output.stderr.is_empty() {
-                        message.push_str("; stderr (last 16 KiB): ");
+                        message.push_str(STDERR_DIAGNOSTIC);
                         message.push_str(&output.stderr);
                     }
                     (kind, message)

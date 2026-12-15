@@ -2,7 +2,7 @@
 
 Orquestador de agentes de código locales, orientado a una TUI manejada desde el teclado. El alcance y las fases están en [PLAN.md](PLAN.md).
 
-**Estado: fase 3 completa.** Orch ofrece una interfaz de terminal para crear, alternar y reanudar sesiones de Codex y agy/Gemini. Los ajustes de permisos y actividad de agy están en el [PR #5](https://github.com/amengual-ln/orch/pull/5). La [fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude) empieza por guardar y restaurar sesiones.
+**Estado: fase 4 en curso.** La TUI de Codex y agy/Gemini guarda las sesiones y restaura el historial al reiniciar. La configuración TOML y la integración de Claude siguen en el [plan de fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude).
 
 ## Requisitos
 
@@ -38,6 +38,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `PgUp` / `PgDn` | Desplazar el historial |
 | `Esc` | Cancelar el turno activo de esa sesión |
 | `Ctrl+n` | Crear una sesión |
+| `Ctrl+d` | Eliminar del disco la sesión seleccionada, con confirmación |
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
@@ -48,9 +49,19 @@ El encabezado muestra el modelo solicitado o informado por el proveedor. Codex r
 
 En agy, las respuestas aparecen a medida que llegan y el historial muestra qué herramienta está en curso, cuál terminó y cuál falló. El panel de permisos aparece debajo del historial. **y** permite la acción una vez, **n** la deniega y **Esc** cancela el turno. Para una lectura verificada del proyecto, **a** permite esa lectura y las siguientes de la sesión, aunque cambies de turno. Escrituras y comandos siguen requiriendo una decisión por acción. **PgUp** y **PgDn** recorren los detalles largos.
 
-Orch ejecuta `agy acp --sandbox` con un perfil privado y temporal por sesión. Conserva las reglas de consulta y denegación del proveedor, aplica permisos estrictos y quita las autorizaciones automáticas del perfil copiado. Al decidir cada lectura, Orch comprueba las rutas canónicas y deniega las que salen del proyecto, incluida una lectura a través de un enlace simbólico. La skill integrada `agy-customizations/SKILL.md` se permite automáticamente en la ubicación exacta del perfil temporal que creó Orch. La apertura posterior y los comandos aprobados se rigen por el sandbox de agy. [Protocolo ACP](https://antigravity.google/docs/cli/acp)
+Orch ejecuta `agy acp --sandbox` con un perfil privado por sesión bajo `.orch/sessions/`. agy usa ese perfil para conservar el estado de la conversación. En cada turno, Orch aplica permisos estrictos, conserva las reglas de consulta y denegación y quita las autorizaciones automáticas de la configuración copiada. Al decidir cada lectura, Orch comprueba las rutas canónicas y deniega las que salen del proyecto, incluida una lectura a través de un enlace simbólico. La skill integrada `agy-customizations/SKILL.md` se permite automáticamente en la ubicación exacta del perfil que creó Orch. La apertura posterior y los comandos aprobados se rigen por el sandbox de agy. [Protocolo ACP](https://antigravity.google/docs/cli/acp)
 
-El historial vive en memoria durante la ejecución. Los logs operativos van a `.orch/orch.log` desde el cwd de arranque. La CLI de smoke tests sigue disponible con `--smoke-test`.
+### Guardar y reanudar sesiones
+
+La TUI guarda los mensajes, las respuestas, la actividad y los metadatos de cada sesión en archivos privados bajo `.orch/sessions/` en el directorio desde el que arrancaste Orch. Volvé a arrancar desde el mismo directorio para recuperar las sesiones. Una instancia de la TUI tiene acceso exclusivo a ese almacén.
+
+Si Orch se cerró durante un turno, al reiniciar verás el historial guardado y el turno marcado como interrumpido. Enviá un mensaje para reanudar la conversación con el proveedor. Si el proveedor ya no puede recuperarla, el error queda visible en el historial. Los borradores, el scroll y las autorizaciones de lectura de agy se reinician con la TUI.
+
+Para eliminar la sesión seleccionada, presioná **Ctrl+d** y confirmá con **y**. **Esc** vuelve a la conversación. Si hay un turno activo, podés cancelarlo con **Esc** desde la conversación o esperar a que termine. La eliminación borra el historial de Orch y, para agy, también su perfil local. Los datos que conserve el proveedor se gestionan desde ese proveedor.
+
+El almacén puede contener información sensible de los proyectos que usás. Los journals tienen una cabecera con versión y registros JSONL por turno y evento. Orch puede recuperar una última línea sin terminar. Si encuentra una línea completa inválida o una versión que desconoce, informa qué archivo falló. Una lectura de un archivo del almacén solicitada por agy requiere aprobación individual, incluso si activaste las lecturas del proyecto.
+
+Los logs operativos van a `.orch/orch.log` desde el cwd de arranque. La CLI headless de `--smoke-test` sigue disponible y usa sesiones en memoria.
 
 ## Compilar y verificar
 

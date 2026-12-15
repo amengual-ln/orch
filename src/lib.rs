@@ -5,6 +5,7 @@ mod acp;
 pub mod agy;
 pub mod codex;
 pub mod events;
+mod journal;
 pub mod process;
 pub mod runner;
 pub mod session;

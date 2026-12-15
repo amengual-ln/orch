@@ -2,7 +2,7 @@
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -28,8 +28,22 @@ const BUILTIN_SKILL: &str = "antigravity-cli/builtin/skills/agy-customizations/S
 
 pub struct InteractiveAgy {
     pub(crate) runner: Agy,
-    state: tempfile::TempDir,
+    profile: Profile,
     workspace_reads: AtomicBool,
+}
+
+enum Profile {
+    Temporary(tempfile::TempDir),
+    Saved(PathBuf),
+}
+
+impl Profile {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(dir) => dir.path(),
+            Self::Saved(path) => path,
+        }
+    }
 }
 
 impl InteractiveAgy {
@@ -41,12 +55,20 @@ impl InteractiveAgy {
         fs::create_dir(state.path().join("antigravity-cli"))?;
         Ok(Self {
             runner,
-            state,
+            profile: Profile::Temporary(state),
             workspace_reads: AtomicBool::new(false),
         })
     }
 
+    pub(crate) fn retain_profile(&mut self, path: PathBuf) {
+        self.profile = Profile::Saved(path);
+    }
+
     fn prepare_settings(&self) -> Result<()> {
+        if let Profile::Saved(path) = &self.profile {
+            private_directory(path)?;
+            private_directory(&path.join("antigravity-cli"))?;
+        }
         let mut settings = json!({});
         if let Some(home) = env::var_os("HOME") {
             let source = Path::new(&home).join(".gemini/antigravity-cli/settings.json");
@@ -75,11 +97,26 @@ impl InteractiveAgy {
         {
             rules.remove("allow");
         }
-        let dir = self.state.path().join("antigravity-cli");
+        let dir = self.profile.path().join("antigravity-cli");
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         file.write_all(&serde_json::to_vec(settings)?)?;
         file.persist(dir.join("settings.json"))?;
         Ok(())
+    }
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path)?;
+            ensure!(
+                metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+                "el perfil de agy debe ser un directorio privado"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -157,10 +194,19 @@ pub(crate) async fn turn(
                 format!("agy ACP settings: {e:#}"),
             )
         })?;
+        let profile = interactive.profile.path().canonicalize().map_err(|error| {
+            (
+                FailureKind::Configuration,
+                format!("agy ACP profile: {error}"),
+            )
+        })?;
+        let saved_sessions = matches!(interactive.profile, Profile::Saved(_))
+            .then(|| profile.parent())
+            .flatten();
         command
             .current_dir(&cwd)
             .args(["acp", "--sandbox", "--gemini-dir"])
-            .arg(interactive.state.path());
+            .arg(&profile);
         let mut result = None;
         let output = process::interact(
             &mut command,
@@ -174,7 +220,8 @@ pub(crate) async fn turn(
                     pending,
                     activity,
                     cwd: &cwd,
-                    profile: interactive.state.path(),
+                    profile: &profile,
+                    saved_sessions,
                     workspace_reads: &interactive.workspace_reads,
                     request_id: 0,
                     session_id: String::new(),
@@ -251,6 +298,7 @@ struct Client<'a, F> {
     activity: &'a Inactivity,
     cwd: &'a Path,
     profile: &'a Path,
+    saved_sessions: Option<&'a Path>,
     workspace_reads: &'a AtomicBool,
     request_id: u64,
     session_id: String,
@@ -423,7 +471,7 @@ impl<F: FnMut(AgentEvent) -> Result<()>> Client<'_, F> {
         let reject = option("reject_once");
         let tool = &params["toolCall"];
         let in_session = params["sessionId"].as_str() == Some(&self.session_id);
-        let scope = || read_scope(self.cwd, self.profile, tool);
+        let scope = || read_scope(self.cwd, self.profile, self.saved_sessions, tool);
         let mut access = scope();
         let allow = option("allow_once")
             .filter(|allow| in_session && access != ReadScope::Blocked && Some(*allow) != reject);
@@ -556,7 +604,12 @@ enum ReadScope {
     Blocked,
 }
 
-fn read_scope(cwd: &Path, profile: &Path, tool: &Value) -> ReadScope {
+fn read_scope(
+    cwd: &Path,
+    profile: &Path,
+    saved_sessions: Option<&Path>,
+    tool: &Value,
+) -> ReadScope {
     let native = tool["name"] == "read_file";
     if !native && !matches!(tool["kind"].as_str(), Some("read" | "search")) {
         return ReadScope::Other;
@@ -575,15 +628,19 @@ fn read_scope(cwd: &Path, profile: &Path, tool: &Value) -> ReadScope {
             return ReadScope::Blocked;
         }
         if tool["kind"] == "read" && path.is_file() {
-            if path.starts_with(cwd) {
-                return ReadScope::Workspace;
-            }
             if path == profile.join(BUILTIN_SKILL)
                 && raw_path
                     .as_str()
                     .is_some_and(|value| Path::new(value) == path)
             {
                 return ReadScope::Builtin;
+            }
+            if path.starts_with(cwd) {
+                return if saved_sessions.is_some_and(|directory| path.starts_with(directory)) {
+                    ReadScope::Other
+                } else {
+                    ReadScope::Workspace
+                };
             }
         }
     }

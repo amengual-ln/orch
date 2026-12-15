@@ -1,6 +1,6 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
     Configuration,
@@ -12,7 +12,7 @@ pub enum FailureKind {
     Permission,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum AgentEvent {
     TurnStarted,
@@ -47,6 +47,7 @@ pub enum AgentEvent {
         message: String,
     },
     TurnCancelled,
+    TurnInterrupted,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,7 +58,7 @@ pub struct Event<'a> {
     pub payload: AgentEvent,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityStatus {
     Running,
