@@ -204,7 +204,7 @@ Resultado de la revisión (2026-12-08, [PR #5](https://github.com/amengual-ln/or
 
 ## 4. Roadmap posterior
 
-Estas etapas preservan la visión original; se detallarán al terminar la TUI mínima. No crear sus módulos o dependencias por anticipado.
+Las fases 1 a 3 están completas en `main`. La fase 4 está en curso. No crear sus módulos o dependencias por anticipado.
 
 ### Fase 4 — Persistencia, configuración y Claude
 
@@ -212,11 +212,24 @@ Estas etapas preservan la visión original; se detallarán al terminar la TUI m�
 - [x] Restaurar las sesiones y registrar como interrumpido cualquier turno que quedó abierto. Enviar un nuevo mensaje reanuda con el mismo ID del proveedor cuando se llegó a guardar. Los errores de reanudación quedan visibles.
 - [x] Eliminar la sesión seleccionada con `Ctrl+d` y confirmación explícita. Se borran el journal y el perfil local de agy una vez terminado el turno. Una limpieza interrumpida se retoma al iniciar Orch.
 - Se verificó la reanudación desde la TUI con Codex 0.177.4 y agy 1.5.29. Ambos recordaron su marcador después de reiniciar Orch. agy necesita su perfil privado por sesión para recuperar la conversación. Las autorizaciones de lectura se vuelven a pedir al reiniciar.
-- Agregar `~/.config/orch/config.toml` para proveedor, políticas verificadas, timeout y rutas. Los flags extra no pueden invalidar silenciosamente la política de permisos elegida.
-- Integrar Claude con fixtures y pruebas de lanzamiento/reanudación. Verificar `--include-partial-messages` si se necesitan deltas; ampliar el contrato de runners solo cuando sus diferencias reales lo requieran.
-- Cada proveedor debe superar las mismas pruebas de continuidad, cwd, errores, permisos y cancelación.
 - [x] Mostrar la rama y un resumen del estado Git del cwd de la sesión seleccionada. La consulta usa la salida porcelain de `git status` en segundo plano y se cancela al cambiar de directorio o cerrar la TUI.
 - [x] Documentar la compilación, la instalación desde el código fuente y el uso de un binario de GitHub Releases. [Guía de compilación e instalación](README.md#compilar-e-instalar)
+
+#### 4A. Configuración global
+
+- [ ] Leer `~/.config/orch/config.toml` para elegir proveedor y modelo predeterminados, rutas de ejecutables, timeout de inactividad y políticas de permisos verificadas.
+- [ ] Definir y probar la precedencia entre opciones explícitas de la CLI, TOML y valores predeterminados. Conservar el comportamiento actual si falta el archivo e informar los errores de configuración.
+- [ ] Verificar que los argumentos adicionales no puedan invalidar silenciosamente la política elegida. Documentar las opciones con un ejemplo.
+
+#### 4B. Claude
+
+- [ ] Verificar el protocolo real de inicio y reanudación con fixtures anonimizadas. Probar `--include-partial-messages` si se necesitan deltas.
+- [ ] Integrar el runner en la TUI y normalizar sus eventos. Ampliar el contrato compartido solo cuando lo exijan diferencias verificadas.
+
+#### 4C. Validación de los tres proveedores
+
+- [ ] Probar continuidad tras reiniciar, cwd por sesión, errores, permisos denegados, cancelación y un único evento terminal por turno con Codex, agy y Claude.
+- [ ] Ejecutar los checks offline y registrar por separado las versiones, resultados y limitaciones de los smoke tests reales.
 
 ### Fase 5 — Contexto entre sesiones y MCP
 
@@ -257,11 +270,9 @@ Inicializar idempotentemente `~/.orch/shared/` con `mcp.json`, `memory/` y `skil
 
 ## 5. Reglas de ejecución y verificación
 
-Las reglas permanentes y los comandos de calidad están en [AGENTS.md](AGENTS.md). El [check de CI](.github/workflows/ci.yml) exige 90% de cobertura de líneas de producción y pruebas de los flujos críticos. Con los ajustes de agy de la fase 3, pasaron formato, compilación, Clippy y 28 tests offline en el host Linux. La cobertura local fue de 93,40% (2223 de 2380 líneas de producción, 2026-12-08).
-
+Las reglas permanentes y los comandos de calidad están en [AGENTS.md](AGENTS.md). El [check de CI](.github/workflows/ci.yml) exige 90% de cobertura de líneas de producción y pruebas de los flujos críticos. El 17 de diciembre de 2026 pasaron **41 pruebas offline** en Linux con **93,71% de cobertura** (3339 de 3563 líneas de producción, commit `726ffb5`).
 
 - Completar y verificar cada fase inicial antes de avanzar; el roadmap posterior puede reordenarse según uso real. Actualizar este archivo con decisiones y resultados concretos.
-- Fases 1, 2 y 3 completadas en `main`. La fase 4 empezó por persistencia y restauración de sesiones. Quedan la configuración, Claude y el estado Git por proyecto.
 - No usar `unwrap()` en producción. Errores del proveedor, eventos nuevos y stdout inválido no deben causar panic ni éxito silencioso.
 - Nunca usar `println!`/`eprintln!` con la TUI activa; usar tracing en archivo. La CLI headless sí puede imprimir eventos normalizados.
 - Dejar pruebas pequeñas y deterministas para parsing, transiciones y ciclo de vida de procesos. Usar mocks/procesos controlados donde permitan reproducir fallos; evitar suites que solo repitan la implementación.
