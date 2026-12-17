@@ -2,7 +2,7 @@
 
 Orquestador de agentes de código locales, orientado a una TUI manejada desde el teclado. El alcance y las fases están en [PLAN.md](PLAN.md).
 
-**Estado: fase 4 en curso.** La TUI de Codex y agy/Gemini guarda las sesiones y restaura el historial al reiniciar. La configuración TOML y la integración de Claude siguen en el [plan de fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude).
+**Estado: fase 4 en curso.** La TUI guarda, restaura y permite eliminar sesiones de Codex y agy/Gemini. El encabezado muestra el estado Git del proyecto seleccionado. Quedan la configuración TOML, Claude y la validación de los tres proveedores. Ver el [plan de fase 4](PLAN.md#fase-4--persistencia-configuración-y-claude).
 
 ## Requisitos
 
@@ -52,6 +52,8 @@ Durante el desarrollo, podés arrancar la TUI desde el repositorio.
 ```sh
 cargo run --locked
 ```
+
+Por ahora, Orch toma las rutas de los ejecutables de `--codex-bin` y `--agy-bin` (por defecto, `codex` y `agy` en el `PATH`). `--timeout-secs` limita la inactividad de cada turno a 120 segundos por defecto. Admite valores entre 1 y 86400. Orch todavía no lee `~/.config/orch/config.toml`.
 
 Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas ←/→. Usá **↑/↓** o **Tab** para recorrer los campos y **Enter** para crearla. Si dejás vacío el modelo, se usa el predeterminado del proveedor. Si dejás el alias vacío, Orch genera uno con el directorio, el proveedor y un sufijo corto, por ejemplo `tuiharnes-codex-3bf56ad2`. **Ctrl+u** borra el campo de texto activo. Los directorios pueden coincidir; la TUI indica cuándo comparten el mismo cwd.
 
@@ -116,9 +118,9 @@ cargo install cargo-llvm-cov --locked --version 0.9.2
 cargo llvm-cov --locked --all-targets --ignore-filename-regex '(^|/)tests/' --fail-under-lines 90
 ```
 
-Medición del 8 de diciembre de 2026: **93,40%** (2223 de 2380 líneas), con **28 tests offline** en Linux. Las pruebas de pseudoterminal cubren los permisos de agy, la navegación, el borrador, el desplazamiento, la cancelación selectiva, el cambio de tamaño y la restauración de la terminal.
+El 17 de diciembre de 2026 pasaron **41 pruebas offline** en Linux con **93,71% de cobertura** (3339 de 3563 líneas de producción, commit `726ffb5`). Las pruebas de pseudoterminal cubren la recuperación de turnos interrumpidos, la eliminación de sesiones, la actualización del estado Git, los permisos de agy, la navegación, el borrador, el desplazamiento, la cancelación selectiva, el cambio de tamaño y la restauración de la terminal.
 
-[El workflow](.github/workflows/ci.yml) prepara Rust 1.100.0 y ejecuta formato, check, Clippy, tests y el umbral de cobertura en pushes y pull requests. Los comandos se verificaron localmente en el host; los resultados de cada ejecución remota se consultan en GitHub Actions y en el PR correspondiente.
+[El workflow](.github/workflows/ci.yml) prepara Rust 1.100.0 y ejecuta formato, check, Clippy, tests y el umbral de cobertura en pushes y pull requests. Los resultados de cada ejecución remota se consultan en GitHub Actions y en el PR correspondiente.
 
 
 La prueba de SIGINT/SIGTERM de la CLI pasó en el host Linux y falló en el entorno restringido de las herramientas de esta sesión: Tokio no notificó esas señales al monitor allí. No se omitió la prueba ni se relajaron sus comprobaciones; la suite completa se verificó en el host. Un entorno de ejecución debe permitir señales entre los procesos de prueba.
