@@ -215,6 +215,11 @@ Las fases 1 a 3 están completas en `main`. La fase 4 está en curso. No crear s
 - [x] Mostrar la rama y un resumen del estado Git del cwd de la sesión seleccionada. La consulta usa la salida porcelain de `git status` en segundo plano y se cancela al cambiar de directorio o cerrar la TUI.
 - [x] Documentar la compilación, la instalación desde el código fuente y el uso de un binario de GitHub Releases. [Guía de compilación e instalación](README.md#compilar-e-instalar)
 
+#### Prioridad inmediata antes de 4A — Interacción en el chat
+
+- [ ] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
+- [ ] Destacar la respuesta final frente a los mensajes intermedios y las acciones del modelo. Probar negrita suave para la respuesta final o atenuar ligeramente los mensajes intermedios, cuidando el contraste y la legibilidad en temas claros y oscuros.
+- [ ] Permitir que `Enter` durante un turno activo agregue el mensaje a una cola de la TUI por sesión. Mostrar cuántos mensajes quedan pendientes. Al liberarse esa sesión, enviar los mensajes en orden como un único lote en el siguiente turno. Mantener el control `busy` del controlador para impedir turnos simultáneos. Definir qué hacer con el lote ante cancelación, error o cierre.
 #### 4A. Configuración global
 
 - [ ] Leer `~/.config/orch/config.toml` para elegir proveedor y modelo predeterminados, rutas de ejecutables, timeout de inactividad y políticas de permisos verificadas.
@@ -262,14 +267,19 @@ Inicializar idempotentemente `~/.orch/shared/` con `mcp.json`, `memory/` y `skil
 
 ### Fase 7 — Mejoras de interacción y visuales
 
-- [ ] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
-- [ ] Destacar la respuesta final frente a los mensajes intermedios y las acciones del modelo. Probar negrita suave para la respuesta final o atenuar ligeramente los mensajes intermedios, cuidando el contraste y la legibilidad en temas claros y oscuros.
-- [ ] Permitir que `Enter` durante un turno activo agregue el mensaje a una cola de la TUI por sesión. Mostrar cuántos mensajes quedan pendientes. Al liberarse esa sesión, enviar los mensajes en orden como un único lote en el siguiente turno. Mantener el control `busy` del controlador para impedir turnos simultáneos. Definir qué hacer con el lote ante cancelación, error o cierre.
 - `Ctrl+k`: command palette fuzzy para crear/cerrar sesiones, exportar Markdown y limpiar historial, con semántica explícita respecto de persistencia y conversación del proveedor.
 - La fase 3 incorporó detección del protocolo de teclado Kitty para `Shift+Enter`, con `Ctrl+j` como alternativa. `Ctrl+Enter` queda reservado.
 - Balancear `PushKeyboardEnhancementFlags`/`PopKeyboardEnhancementFlags` incluso ante errores y mantener el arranque operativo si la detección falla.
 - Mejorar bloques de código y presentación según el uso real.
 - Imágenes opcionales con `ratatui-image`: detectar gráficos Kitty por separado del protocolo de teclado, respetar scroll/layout y mostrar referencia textual cuando no haya soporte.
+
+### Investigación pendiente — Ejecución remota y desatendida
+
+**Objetivo.** Lanzar trabajo desde Orch, apagar la computadora local y recuperar el progreso y los resultados al volver, incluso cuando varios agentes colaboran en una tarea.
+
+- [ ] Identificar qué interfaces públicas ofrecen Codex (incluida la referencia «dots», por confirmar) y los swarms de terceros. Compararlas con ejecutar Orch en un servidor propio. Distinguir el control remoto de un proceso local de la ejecución independiente del equipo de origen.
+- [ ] Evaluar por alternativa cómo enviar el proyecto, aislar cambios entre agentes, seguir el progreso, cancelar, reconectar sin duplicar tareas y recuperar cambios, pruebas y artefactos. Registrar límites de concurrencia, costos, manejo de secretos y qué ocurre si se pide una aprobación sin nadie conectado.
+- [ ] Diseñar una prueba con un repositorio descartable. Desconectar el equipo de origen, verificar que el trabajo avanza y recuperar el resultado desde otra sesión. Repetir con varios agentes y un fallo parcial. Documentar qué se pudo verificar, qué queda fuera de alcance y cuál sería la primera integración viable.
 
 ## 5. Reglas de ejecución y verificación
 
