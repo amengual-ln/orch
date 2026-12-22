@@ -357,6 +357,9 @@ def message_queue(binary, root):
 
         term.expect(term.send(b"wait\rsin enviar\r"), "En cola: 1")
         closing = requests(root, 5, term)[4]
+        mark = term.send(b"\x1b[200~" + b"x" * (64 * 1024 - 10) + b"\x1b[201~\r")
+        term.expect(mark, "El lote supera 64 KiB", "En cola: 1", "xxxxxxxx")
+        term.send(b"\x15")
         term.expect(term.send(b"\x1bq"), "Colas devueltas", "sin enviar")
         assert "En cola" not in term.screen.text()
         term.send(b"\x1bq")

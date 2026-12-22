@@ -116,9 +116,7 @@ def acp():
         assert ask(tool) == "once"
         wait_for_release()
         update("tool_call_update", toolCallId="read-1", status="completed")
-    elif prompt in ("fail", "wait-fail"):
-    if prompt == "wait-fail":
-        wait_for_release()
+    elif prompt == "fail":
         reply(request, error={"code": -32603, "message": "error de prueba"})
         return
     elif prompt.startswith("lecturas"):
@@ -210,7 +208,9 @@ elif prompt == "silencio":
         time.sleep(.1)
 elif prompt == "wait":
     wait_for_release()
-elif prompt == "fail":
+elif prompt in ("fail", "wait-fail"):
+    if prompt == "wait-fail":
+        wait_for_release()
     event(type="error", message="error de prueba")
     sys.exit(0)
 
