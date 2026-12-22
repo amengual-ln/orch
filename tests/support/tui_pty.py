@@ -265,7 +265,7 @@ def flow(binary, root):
         active_codex = requests(codex, 2, term)[1]
         assert "tui-codex" in active_codex["args"]
 
-        term.expect(term.send(b"keep draft\r"), "session is busy", "Respondiendo", "PgDn bajar")
+        term.expect(term.send(b"keep draft\r"), "En cola: 1", "Respondiendo", "PgDn bajar")
         assert "LINE-49" not in term.screen.text()
         term.send(b"\x1b[6~" * 12)
         term.expect(term.send(b"\x1b"), "Turno cancelado")
@@ -327,6 +327,42 @@ def flow(binary, root):
         stopped(closing["pid"])
         assert b"shutdown signal monitor ready" not in term.output
     assert (root / ".orch" / "orch.log").exists()
+
+
+def message_queue(binary, root):
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\t\tprimera\r"), "primera", "Mensaje")
+        term.expect(term.send(b"wait\runo\rdos\x0atres\rborrador"), "En cola: 2", "borrador")
+        assert [r["prompt"] for r in requests(root, 1, term)] == ["wait"]
+        term.expect(term.send(b"\x0e\t\tsegunda\r"), "segunda", "Mensaje")
+        assert "En cola" not in term.screen.text()
+        (root / "continue").touch()
+        batch = requests(root, 2, term)[1]
+        assert batch["prompt"] == "uno\n\ndos\ntres", batch
+        assert "tui-codex" in batch["args"]
+        term.expect(term.send(b"\x1b[1;3A"), "Lista · reanuda", "borrador", "tres")
+        assert "En cola" not in term.screen.text()
+        (root / "continue").unlink()
+
+        term.expect(term.send(b"\x15wait-fail\rpendiente\rnuevo"), "En cola: 1", "nuevo")
+        (root / "continue").touch()
+        term.expect(0, "devueltos al borrador", "pendiente", "nuevo")
+        (root / "continue").unlink()
+        assert [r["prompt"] for r in requests(root, 3, term)] == ["wait", "uno\n\ndos\ntres", "wait-fail"]
+        term.send(b"\r")
+        assert requests(root, 4, term)[3]["prompt"] == "pendiente\nnuevo"
+        term.expect(0, "Lista · reanuda")
+
+        term.expect(term.send(b"wait\rsin enviar\r"), "En cola: 1")
+        closing = requests(root, 5, term)[4]
+        term.expect(term.send(b"\x1bq"), "Colas devueltas", "sin enviar")
+        assert "En cola" not in term.screen.text()
+        term.send(b"\x1bq")
+        term.finish(0)
+        stopped(closing["pid"])
+        assert len((root / "requests").read_text().splitlines()) == 5
 
 
 def progress(binary, root):

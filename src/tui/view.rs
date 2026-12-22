@@ -146,7 +146,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             active,
         );
     }
-    if let Some(notice) = &app.deletion_notice {
+    if let Some(notice) = &app.global_notice {
         status = visible(notice);
     }
     frame.render_widget(Paragraph::new(status).style(surface(PANEL_BACKGROUND)), bar);
@@ -459,6 +459,11 @@ fn draw_active(
     } else {
         "  Conversación"
     };
+    let title = if description.is_some() && view.queued_count > 0 {
+        format!("  En cola: {} · {title}", view.queued_count)
+    } else {
+        title.to_owned()
+    };
     let block = block.title(Line::styled(title, Style::default().bold()));
     frame.render_widget(Paragraph::new(lines).block(block), history);
     let visible_rows = view.transcript.len().saturating_sub(offset).min(height) as u16;
@@ -475,8 +480,13 @@ fn draw_active(
         draw_permission(frame, input, view, description, workspace_read);
         return;
     }
-    let prompt = panel("Mensaje", Style::default(), Padding::new(2, 2, 0, 1))
-        .style(surface(PANEL_BACKGROUND));
+    let title = if view.queued_count == 0 {
+        "Mensaje".to_owned()
+    } else {
+        format!("Mensaje · En cola: {}", view.queued_count)
+    };
+    let prompt =
+        panel(title, Style::default(), Padding::new(2, 2, 0, 1)).style(surface(PANEL_BACKGROUND));
     let inside = prompt.inner(input);
     let (lines, column, row) = view.draft.visible(
         usize::from(inside.width.max(1)),

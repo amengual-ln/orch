@@ -59,7 +59,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 
 | Tecla | Acción |
 | --- | --- |
-| `Enter` | Enviar el mensaje. Si la sesión está ocupada, el borrador se conserva |
+| `Enter` | Enviar el mensaje o agregarlo a la cola de la sesión si hay un turno activo |
 | `←` / `→` / `↑` / `↓` | Mover el cursor dentro del borrador |
 | `Shift+Enter` o `Ctrl+j` | Insertar un salto de línea |
 | `Alt+↑` / `Alt+↓` | Cambiar de sesión y conservar el borrador y el scroll |
@@ -68,6 +68,10 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `Ctrl+n` | Crear una sesión |
 | `Ctrl+d` | Eliminar del disco la sesión seleccionada, con confirmación |
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
+
+Mientras el agente trabaja, cada `Enter` agrega el mensaje a la cola de esa sesión y deja libre el campo para seguir escribiendo. «En cola» indica cuántos mensajes esperan. Cuando el turno termina con éxito, Orch los envía juntos, en orden y separados por una línea en blanco, aunque estés en otra sesión. Si el lote superaría los 64 KiB, el último mensaje queda en el campo.
+
+Si el turno falla o se cancela, los mensajes pendientes vuelven al principio del borrador. Podés revisarlos antes de enviarlos. Si hay mensajes en cola, el primer `Alt+q` o `Ctrl+c` los devuelve a los borradores de cada sesión y el segundo cierra Orch. Las colas y los borradores solo viven en memoria y se pierden al cerrar o si el proceso se interrumpe.
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» se mantiene al pie del chat aunque recorras el historial. Cuando el turno termina con éxito, la última respuesta aparece en negrita. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
 

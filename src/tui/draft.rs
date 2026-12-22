@@ -189,7 +189,7 @@ pub(super) fn edit(value: &mut String, cursor: &mut usize, event: Event, multili
             .collect(),
         _ => return,
     };
-    if value.len() + inserted.len() <= 64 * 1024 {
+    if value.len() + inserted.len() <= orch::session::MAX_PROMPT_BYTES {
         value.insert_str(*cursor, &inserted);
         *cursor += inserted.len();
     }
