@@ -69,7 +69,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `Ctrl+d` | Eliminar del disco la sesión seleccionada, con confirmación |
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
 
-El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» aparece mientras el proveedor está activo. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
+El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» se mantiene al pie del chat aunque recorras el historial. Cuando el turno termina con éxito, la última respuesta aparece en negrita. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
 
 El trackpad y la rueda desplazan el historial. Arrastrá con el botón izquierdo sobre el historial para seleccionar texto. Al soltar, Orch envía la selección al portapapeles mediante OSC 52, si la terminal lo admite.
 
