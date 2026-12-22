@@ -388,18 +388,25 @@ fn draw_active(
         detail,
     );
 
-    let (title, title_style) = if status == Status::Cancelling {
-        ("Cancelando".into(), Style::default().fg(Color::Yellow))
+    let activity = if status == Status::Cancelling {
+        Some(Line::styled(
+            "  Cancelando",
+            Style::default().fg(Color::Yellow).bold(),
+        ))
     } else if view.is_waiting() {
-        (
-            format!("{spinner} Respondiendo"),
-            Style::default().fg(ACCENT),
-        )
+        Some(Line::styled(
+            format!("  {spinner} Respondiendo"),
+            Style::default().fg(ACCENT).bold(),
+        ))
     } else {
-        ("Conversación".into(), Style::default())
+        None
     };
-    let padding = Padding::new(2, 2, 1, 0);
-    let inside = Block::new().title("").padding(padding).inner(history);
+    let padding = Padding::new(2, 2, u16::from(activity.is_none()), 0);
+    let mut block = Block::new().padding(padding);
+    if let Some(activity) = activity {
+        block = block.title_bottom(activity);
+    }
+    let inside = block.clone().title("").inner(history);
     if inside.width != view.width {
         view.width = inside.width;
         view.completed_turns = 0;
@@ -448,14 +455,12 @@ fn draw_active(
         .cloned()
         .collect::<Vec<_>>();
     let title = if offset < bottom {
-        format!("{title}   PgDn bajar")
+        "  Conversación   PgDn bajar"
     } else {
-        title
+        "  Conversación"
     };
-    frame.render_widget(
-        Paragraph::new(lines).block(panel(title, title_style, padding)),
-        history,
-    );
+    let block = block.title(Line::styled(title, Style::default().bold()));
+    frame.render_widget(Paragraph::new(lines).block(block), history);
     let visible_rows = view.transcript.len().saturating_sub(offset).min(height) as u16;
     view.selection.viewport(
         Rect {
@@ -559,10 +564,12 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
     {
         lines.push(Line::default());
     }
-    let has_text = messages
+    // Providers can consolidate several replies into final_text.
+    let last_reply = messages
         .iter()
-        .any(|(_, style)| matches!(style, TranscriptStyle::Reply));
-    for (message, status) in &messages {
+        .rposition(|(_, style)| matches!(style, TranscriptStyle::Reply));
+    let completed = matches!(terminal, Some(AgentEvent::TurnCompleted { .. }));
+    for (index, (message, status)) in messages.iter().enumerate() {
         let (text, style) = match status {
             TranscriptStyle::Tool(ActivityStatus::Running) => (
                 format!("› {message} · En curso"),
@@ -578,6 +585,10 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
             TranscriptStyle::Progress => (
                 message.trim_end_matches('\n').to_owned(),
                 Style::default().fg(ACCENT).add_modifier(Modifier::ITALIC),
+            ),
+            TranscriptStyle::Reply if completed && Some(index) == last_reply => (
+                message.trim_end_matches('\n').to_owned(),
+                Style::default().bold(),
             ),
             TranscriptStyle::Reply => (message.trim_end_matches('\n').to_owned(), Style::default()),
         };
@@ -601,11 +612,13 @@ fn render_turn(lines: &mut Vec<Line<'static>>, turn: &Turn, width: usize) {
         Some(AgentEvent::TurnInterrupted) => {
             lines.push(Line::styled("Turno interrumpido", Color::Yellow))
         }
-        Some(AgentEvent::TurnCompleted { final_text }) if !has_text && !final_text.is_empty() => {
+        Some(AgentEvent::TurnCompleted { final_text })
+            if last_reply.is_none() && !final_text.is_empty() =>
+        {
             lines.extend(
                 wrap(final_text.trim_end_matches('\n'), width)
                     .into_iter()
-                    .map(Line::from),
+                    .map(|line| Line::styled(line, Style::default().bold())),
             );
         }
         _ => {}
@@ -696,4 +709,48 @@ fn draw_create(frame: &mut Frame, area: Rect, create: &Create) {
             .wrap(Wrap { trim: true }),
         modal,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_successful_final_replies_are_bold() {
+        let mut turn = Turn {
+            id: 1,
+            prompt: "prompt".into(),
+            events: vec![
+                AgentEvent::MessageCompleted {
+                    message_id: "1".into(),
+                    text: "avance".into(),
+                },
+                AgentEvent::TextDelta {
+                    message_id: "2".into(),
+                    text: "respuesta".into(),
+                },
+            ],
+        };
+        let bold_lines = |turn: &Turn| {
+            let mut lines = Vec::new();
+            render_turn(&mut lines, turn, 40);
+            lines
+                .into_iter()
+                .filter(|line| line.style.add_modifier.contains(Modifier::BOLD))
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(bold_lines(&turn).is_empty());
+        turn.events.push(AgentEvent::TurnCancelled);
+        assert!(bold_lines(&turn).is_empty());
+        turn.events.pop();
+        turn.events.push(AgentEvent::TurnCompleted {
+            final_text: "avance\n\nrespuesta".into(),
+        });
+        assert_eq!(bold_lines(&turn), ["respuesta"]);
+        turn.events = vec![AgentEvent::TurnCompleted {
+            final_text: "solo resultado".into(),
+        }];
+        assert_eq!(bold_lines(&turn), ["solo resultado"]);
+    }
 }

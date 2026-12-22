@@ -246,6 +246,8 @@ def flow(binary, root):
         assert screen.index("Voy a leer") < screen.index("Permiso de agy")
         assert "PgUp/PgDn ver detalles" not in screen and "Mensaje" not in screen, screen
         term.expect(term.send(b"y"), "Respondiendo", "Voy a leer", "Leer PLAN.md", "En curso")
+        screen = term.screen.text()
+        assert screen.index("En curso") < screen.index("Respondiendo") < screen.index("Mensaje"), screen
         frames = set()
         deadline = time.monotonic() + 3
         while len(frames) < 2 and time.monotonic() < deadline:
@@ -263,7 +265,8 @@ def flow(binary, root):
         active_codex = requests(codex, 2, term)[1]
         assert "tui-codex" in active_codex["args"]
 
-        term.expect(term.send(b"keep draft\r"), "session is busy")
+        term.expect(term.send(b"keep draft\r"), "session is busy", "Respondiendo", "PgDn bajar")
+        assert "LINE-49" not in term.screen.text()
         term.send(b"\x1b[6~" * 12)
         term.expect(term.send(b"\x1b"), "Turno cancelado")
         stopped(active_codex["pid"])

@@ -217,8 +217,8 @@ Las fases 1 a 3 están completas en `main`. La fase 4 está en curso. No crear s
 
 #### Prioridad inmediata antes de 4A — Interacción en el chat
 
-- [ ] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
-- [ ] Destacar la respuesta final frente a los mensajes intermedios y las acciones del modelo. Probar negrita suave para la respuesta final o atenuar ligeramente los mensajes intermedios, cuidando el contraste y la legibilidad en temas claros y oscuros.
+- [x] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
+- [x] Destacar en negrita la última respuesta de cada turno completado con éxito. Los avances y las herramientas conservan su estilo durante y después del turno.
 - [ ] Permitir que `Enter` durante un turno activo agregue el mensaje a una cola de la TUI por sesión. Mostrar cuántos mensajes quedan pendientes. Al liberarse esa sesión, enviar los mensajes en orden como un único lote en el siguiente turno. Mantener el control `busy` del controlador para impedir turnos simultáneos. Definir qué hacer con el lote ante cancelación, error o cierre.
 #### 4A. Configuración global
 
