@@ -505,7 +505,7 @@ def select_history(binary, root):
         term.expect(0, "Ctrl+n")
         term.expect(term.send(b"\x0e"), "Nueva sesión")
         term.expect(term.send(b"\r"), "Mensaje")
-        term.expect(term.send(b"long\r"), "LINE-49")
+        term.expect(term.send(b"long\r"), "LINE-49", "Lista · reanuda")
         rows = term.screen.text().splitlines()
         row = next(i for i, line in enumerate(rows, 1) if "LINE-48" in line)
         col = rows[row - 1].index("LINE-48") + 1
