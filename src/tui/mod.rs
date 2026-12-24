@@ -624,7 +624,6 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                         if key.code == KeyCode::Esc {
                             app.quit = None;
                             app.quit_visible = false;
-                            dirty = true;
                         } else if app.quit_visible
                             && key.code == KeyCode::Char('y')
                             && key.modifiers.is_empty()
@@ -696,4 +695,60 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     }
     shutdown?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn escape_withdraws_follow_up_even_if_provider_already_succeeded() -> Result<()> {
+        let cwd = tempfile::tempdir()?;
+        let executable = cwd.path().join("provider");
+        std::fs::write(
+            &executable,
+            concat!(
+                "#!/usr/bin/env python3\n",
+                include_str!("../../tests/support/tui_provider.py")
+            ),
+        )?;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
+        let mut sessions = Sessions::default();
+        let session = sessions.create(
+            "late-cancel",
+            Runner::Codex(orch::codex::Codex {
+                executable,
+                cwd: cwd.path().into(),
+                timeout: Duration::from_secs(5),
+                model: None,
+            }),
+        )?;
+        let mut view = Conversation::new(session);
+        view.start("first".into(), 5);
+        view.draft.restore("next".into(), 4);
+        view.submit();
+        assert_eq!(view.queued_count, 1);
+
+        // Hold back dispatch to reproduce completion between redraw and Esc.
+        time::timeout(Duration::from_secs(8), async {
+            loop {
+                view.refresh().await;
+                if view.pending.is_none() && view.session.inspect(|s| s.status != Status::Running) {
+                    break;
+                }
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(view.session.inspect(|s| matches!(
+            s.history.last().and_then(|turn| turn.events.last()),
+            Some(AgentEvent::TurnCompleted { .. })
+        )));
+        view.cancel();
+        assert!(!view.dispatch_queue());
+        assert_eq!(view.draft.text, "next");
+        assert!(view.pending.is_none());
+        sessions.shutdown().await
+    }
 }
