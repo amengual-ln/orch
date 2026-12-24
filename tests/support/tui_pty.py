@@ -377,7 +377,9 @@ def queue_width(binary, root):
     with Terminal(binary, root, args) as term:
         term.expect(0, "Ctrl+n")
         term.expect(term.send(b"\x0e\r"), "Mensaje")
-        term.expect(term.send(b"wait\r" + b"x\r" * 12), "En cola: 12")
+        term.expect(term.send(b"wait\r\x1bq"), "¿Descartar borradores y salir?")
+        term.expect(term.send(b"\x1b"), "Respondiendo")
+        term.expect(term.send(b"x\r" * 12), "En cola: 12")
         term.expect(term.resize(22, 14), "En cola: 12", "Respondiendo")
         term.expect(term.send(b"\x1b"), "Turno cancelado")
         term.send(b"\x1bq")

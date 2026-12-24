@@ -243,6 +243,10 @@ impl Conversation {
             self.draft.restore(prompt, cursor);
             return true;
         }
+        updated || model_updated
+    }
+
+    fn dispatch_queue(&mut self) -> bool {
         if self.pending.is_none() && self.queued_count > 0 {
             let (status, completed) = self.session.inspect(|state| {
                 (
@@ -265,7 +269,7 @@ impl Conversation {
                 return true;
             }
         }
-        updated || model_updated
+        false
     }
 
     fn take_queue(&mut self) -> String {
@@ -316,7 +320,9 @@ impl Conversation {
         });
     }
 
-    fn cancel(&self) {
+    fn cancel(&mut self) {
+        // A successful provider exit can win the race with cancellation.
+        self.restore_queue();
         if self.session.inspect(|s| s.status) == Status::Running {
             let session = self.session.clone();
             tokio::spawn(async move {
@@ -350,6 +356,8 @@ struct App {
     create: Option<Create>,
     deletion: Option<Deletion>,
     global_notice: Option<String>,
+    quit: Option<bool>,
+    quit_visible: bool,
 }
 
 impl App {
@@ -586,6 +594,8 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
         create: None,
         deletion: None,
         global_notice: None,
+        quit: None,
+        quit_visible: false,
     };
     let mut ticks = time::interval(Duration::from_millis(40));
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -607,6 +617,24 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                     break;
                 }
                 let input = event::read()?;
+                if let Some(interrupted) = app.quit {
+                    if let Event::Key(key) = input
+                        && key.kind == KeyEventKind::Press
+                    {
+                        if key.code == KeyCode::Esc {
+                            app.quit = None;
+                            app.quit_visible = false;
+                            dirty = true;
+                        } else if app.quit_visible
+                            && key.code == KeyCode::Char('y')
+                            && key.modifiers.is_empty()
+                        {
+                            return Ok(interrupted);
+                        }
+                    }
+                    dirty = true;
+                    continue;
+                }
                 if let Event::Mouse(mouse) = input {
                     let (changed, copy) = app.mouse(mouse);
                     dirty |= changed;
@@ -624,19 +652,22 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                     && (control(*key, 'c')
                         || (key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::ALT))
                 {
-                    if app.views.iter().any(|view| view.queued_count > 0) {
+                    if app.views.iter().any(|view| {
+                        view.queued_count > 0 || view.pending.is_some() || view.draft.has_more()
+                    }) {
                         for view in &mut app.views {
                             view.restore_queue();
                         }
-                        app.global_notice = Some(
-                            "Colas devueltas a borradores. Repetí para salir y descartarlos."
-                                .into(),
-                        );
-                        continue;
+                        app.quit = Some(control(*key, 'c'));
+                        break;
                     }
                     return Ok(control(*key, 'c'));
                 }
                 app.handle(input).await;
+            }
+            // Process Esc and quit before handing a batch to the controller.
+            for view in &mut app.views {
+                dirty |= view.dispatch_queue();
             }
             let cwd = app.views.get(app.selected).map(|view| view.session.cwd());
             dirty |= app.git.refresh(cwd).await;

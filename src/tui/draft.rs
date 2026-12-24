@@ -12,18 +12,30 @@ pub(super) struct Draft {
     column: Option<usize>,
     width: usize,
     first_row: usize,
+    deferred: Vec<(String, usize)>,
 }
 
 impl Draft {
     pub fn take(&mut self) -> (String, usize) {
         self.column = None;
+        let (next, cursor) = self.deferred.pop().unwrap_or_default();
         (
-            std::mem::take(&mut self.text),
-            std::mem::take(&mut self.cursor),
+            std::mem::replace(&mut self.text, next),
+            std::mem::replace(&mut self.cursor, cursor),
         )
     }
 
+    pub fn has_more(&self) -> bool {
+        !self.deferred.is_empty()
+    }
+
     pub fn restore(&mut self, mut prompt: String, cursor: usize) {
+        if !self.text.is_empty()
+            && prompt.len() + 1 + self.text.len() > orch::session::MAX_PROMPT_BYTES
+        {
+            self.deferred
+                .push((std::mem::take(&mut self.text), self.cursor));
+        }
         self.cursor = if self.text.is_empty() {
             cursor
         } else {
@@ -69,6 +81,10 @@ impl Draft {
                     self.cursor += ch.len_utf8();
                 }
             }
+            return;
+        }
+        if self.has_more() && matches!(&event, Event::Key(key) if control(*key, 'u')) {
+            self.take();
             return;
         }
         self.column = None;

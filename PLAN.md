@@ -219,7 +219,7 @@ Las fases 1 a 3 están completas en `main`. La fase 4 está en curso. No crear s
 
 - [x] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
 - [x] Destacar en negrita la última respuesta de cada turno completado con éxito. Los avances y las herramientas conservan su estilo durante y después del turno.
-- [x] Agrupar los mensajes pendientes de cada sesión en un único turno tras completar el anterior con éxito. Mostrar el contador, respetar el límite de 64 KiB y conservar `busy` en el controlador. Devolver la cola al borrador ante cancelación, error o primer intento de salir por teclado.
+- [x] Agrupar los mensajes pendientes de cada sesión en un único turno tras completar el anterior con éxito. Mostrar el contador, respetar el límite de 64 KiB y conservar `busy` en el controlador. Recuperar la cola al pedir cancelación, ante un error o al intentar salir. Separar los borradores que excedan el límite y confirmar el descarte con `y`.
 #### 4A. Configuración global
 
 - [ ] Leer `~/.config/orch/config.toml` para elegir proveedor y modelo predeterminados, rutas de ejecutables, timeout de inactividad y políticas de permisos verificadas.
