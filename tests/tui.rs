@@ -102,3 +102,18 @@ async fn git_status_follows_the_selected_session_and_refreshes_after_edits() {
 async fn slow_git_status_does_not_block_input_and_is_reaped() {
     pty("slow_git_status").await;
 }
+
+#[tokio::test]
+async fn queued_messages_batch_in_background_and_restore_on_failure_or_exit() {
+    pty("message_queue").await;
+}
+
+#[tokio::test]
+async fn queue_count_fits_narrow_input() {
+    pty("queue_width").await;
+}
+
+#[tokio::test]
+async fn queue_count_survives_long_permission() {
+    pty("queue_permission").await;
+}

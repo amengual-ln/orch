@@ -12,18 +12,30 @@ pub(super) struct Draft {
     column: Option<usize>,
     width: usize,
     first_row: usize,
+    deferred: Vec<(String, usize)>,
 }
 
 impl Draft {
     pub fn take(&mut self) -> (String, usize) {
         self.column = None;
+        let (next, cursor) = self.deferred.pop().unwrap_or_default();
         (
-            std::mem::take(&mut self.text),
-            std::mem::take(&mut self.cursor),
+            std::mem::replace(&mut self.text, next),
+            std::mem::replace(&mut self.cursor, cursor),
         )
     }
 
+    pub fn has_more(&self) -> bool {
+        !self.deferred.is_empty()
+    }
+
     pub fn restore(&mut self, mut prompt: String, cursor: usize) {
+        if !self.text.is_empty()
+            && prompt.len() + 1 + self.text.len() > orch::session::MAX_PROMPT_BYTES
+        {
+            self.deferred
+                .push((std::mem::take(&mut self.text), self.cursor));
+        }
         self.cursor = if self.text.is_empty() {
             cursor
         } else {
@@ -69,6 +81,10 @@ impl Draft {
                     self.cursor += ch.len_utf8();
                 }
             }
+            return;
+        }
+        if self.has_more() && matches!(&event, Event::Key(key) if control(*key, 'u')) {
+            self.take();
             return;
         }
         self.column = None;
@@ -189,8 +205,24 @@ pub(super) fn edit(value: &mut String, cursor: &mut usize, event: Event, multili
             .collect(),
         _ => return,
     };
-    if value.len() + inserted.len() <= 64 * 1024 {
+    if value.len() + inserted.len() <= orch::session::MAX_PROMPT_BYTES {
         value.insert_str(*cursor, &inserted);
         *cursor += inserted.len();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_restore_preserves_both_prompts_in_order() {
+        let mut draft = Draft::default();
+        draft.restore("x".into(), 1);
+        let full = "é".repeat(orch::session::MAX_PROMPT_BYTES / 2);
+        draft.restore(full.clone(), full.len());
+        assert_eq!(draft.text.len(), full.len());
+        assert_eq!(draft.take(), (full, orch::session::MAX_PROMPT_BYTES));
+        assert_eq!(draft.take(), ("x".into(), 1));
     }
 }

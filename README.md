@@ -59,7 +59,7 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 
 | Tecla | Acción |
 | --- | --- |
-| `Enter` | Enviar el mensaje. Si la sesión está ocupada, el borrador se conserva |
+| `Enter` | Enviar el mensaje o agregarlo a la cola de la sesión si hay un turno activo |
 | `←` / `→` / `↑` / `↓` | Mover el cursor dentro del borrador |
 | `Shift+Enter` o `Ctrl+j` | Insertar un salto de línea |
 | `Alt+↑` / `Alt+↓` | Cambiar de sesión y conservar el borrador y el scroll |
@@ -68,6 +68,12 @@ Presioná **Ctrl+n** para crear una sesión. Elegí Codex o agy con las flechas 
 | `Ctrl+n` | Crear una sesión |
 | `Ctrl+d` | Eliminar del disco la sesión seleccionada, con confirmación |
 | `Alt+q` o `Ctrl+c` | Cerrar Orch y restaurar la terminal |
+
+Mientras el agente trabaja, cada `Enter` agrega el mensaje a la cola de esa sesión y deja libre el campo para seguir escribiendo. «En cola» indica cuántos mensajes esperan. Cuando el turno termina con éxito, Orch los envía juntos, en orden y separados por una línea en blanco, aunque estés en otra sesión. Si el lote superaría los 64 KiB, el último mensaje queda en el campo.
+
+Si el turno falla o pulsás `Esc`, la cola vuelve al principio del borrador aunque el proveedor alcance a terminar con éxito. Si los textos juntos superan 64 KiB, Orch los conserva como borradores separados. «Más borradores» indica que hay otro detrás. Enviá el primero con `Enter` o descartalo con `Ctrl+u` para ver el siguiente.
+
+Si hay una cola, un envío pendiente de aceptación o varios borradores en una sesión, `Alt+q` o `Ctrl+c` devuelve las colas a sus borradores y pide confirmación. Orch espera a que el controlador acepte o rechace los envíos en curso. Pulsá `y` para salir y descartar los borradores o `Esc` para volver. Las colas y los borradores solo viven en memoria y se pierden al cerrar o si el proceso se interrumpe.
 
 El campo de mensaje queda listo para escribir. Tus mensajes tienen un fondo distinto y el indicador «Respondiendo» se mantiene al pie del chat aunque recorras el historial. Cuando el turno termina con éxito, la última respuesta aparece en negrita. `Shift+Enter` requiere una terminal que distinga esa combinación. Usá `Ctrl+j` en terminales que mandan la misma tecla que `Enter`.
 

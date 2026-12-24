@@ -41,6 +41,30 @@ fn panel(title: impl Into<String>, title_style: Style, padding: Padding) -> Bloc
 
 pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
+    if app.quit.is_some() {
+        let waiting = app.views.iter().any(|view| view.pending.is_some());
+        app.quit_visible = !waiting && area.width >= 30 && area.height >= 3;
+        let text = if waiting {
+            "Esperando el envío…\nEsc Volver"
+        } else if app.quit_visible {
+            "¿Descartar borradores y salir?\n\ny Salir    Esc Volver"
+        } else {
+            "Ampliá la terminal o pulsá Esc"
+        };
+        frame.render_widget(
+            Paragraph::new(text)
+                .centered()
+                .wrap(Wrap { trim: true })
+                .block(Block::new().padding(Padding::new(
+                    0,
+                    0,
+                    area.height.saturating_sub(3) / 2,
+                    0,
+                ))),
+            area,
+        );
+        return;
+    }
     if area.width < 12 || area.height < 6 {
         if let Some(view) = app.views.get_mut(app.selected) {
             view.shown_permission = None;
@@ -146,7 +170,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
             active,
         );
     }
-    if let Some(notice) = &app.deletion_notice {
+    if let Some(notice) = &app.global_notice {
         status = visible(notice);
     }
     frame.render_widget(Paragraph::new(status).style(surface(PANEL_BACKGROUND)), bar);
@@ -202,6 +226,22 @@ fn draw_deletion(frame: &mut Frame, area: Rect, deletion: &Deletion, view: &Conv
     );
 }
 
+fn input_title(label: &str, count: usize, width: u16) -> String {
+    if count == 0 {
+        return label.to_owned();
+    }
+    let queue = format!("En cola: {count}");
+    let full = format!("{label} · {queue}");
+    let available = usize::from(width.saturating_sub(2));
+    if full.width() <= available {
+        full
+    } else if queue.len() <= available {
+        queue
+    } else {
+        format!("Cola {count}")
+    }
+}
+
 fn draw_permission(
     frame: &mut Frame,
     area: Rect,
@@ -210,8 +250,12 @@ fn draw_permission(
     workspace_read: bool,
 ) {
     let accent = Style::default().fg(Color::Yellow);
-    let block =
-        panel("Permiso de agy", accent, Padding::new(2, 2, 0, 1)).style(surface(PANEL_BACKGROUND));
+    let block = panel(
+        input_title("Permiso de agy", view.queued_count, area.width),
+        accent,
+        Padding::new(2, 2, 0, 1),
+    )
+    .style(surface(PANEL_BACKGROUND));
     let inside = block.inner(area);
     let available = inside.height.saturating_sub(1 + u16::from(workspace_read));
     let clipped = description.len() > usize::from(available);
@@ -475,8 +519,14 @@ fn draw_active(
         draw_permission(frame, input, view, description, workspace_read);
         return;
     }
-    let prompt = panel("Mensaje", Style::default(), Padding::new(2, 2, 0, 1))
-        .style(surface(PANEL_BACKGROUND));
+    let label = if view.draft.has_more() {
+        "Más borradores"
+    } else {
+        "Mensaje"
+    };
+    let title = input_title(label, view.queued_count, input.width);
+    let prompt =
+        panel(title, Style::default(), Padding::new(2, 2, 0, 1)).style(surface(PANEL_BACKGROUND));
     let inside = prompt.inner(input);
     let (lines, column, row) = view.draft.visible(
         usize::from(inside.width.max(1)),

@@ -48,7 +48,7 @@ No introducir un trait `AgentRunner` ni una jerarquía de adaptadores hasta inte
 - Cada turno tiene un identificador propio y conserva su prompt, resultado y motivo de terminación.
 - Estados de sesión iniciales: `Idle`, `Running`, `Cancelling`, `Error`, `Closed`. Una cancelación confirmada vuelve a `Idle`; un fallo queda visible y permite intentar otro turno explícitamente.
 - Un controlador por sesión es el único responsable de iniciar turnos y modificar su estado. Recibe comandos mediante un canal acotado y permite como máximo un turno activo.
-- Un nuevo envío mientras la sesión está ocupada devuelve `busy`; inicialmente no hay cola de prompts ni reintentos automáticos.
+- Un nuevo envío mientras la sesión está ocupada devuelve `busy`; la TUI agrupa los mensajes pendientes antes de pedir otro turno.
 - El store es una vista del estado, no otro ejecutor. Nunca mantener un lock mientras se espera al proveedor, un proceso o una consulta entre sesiones.
 - Usar canales acotados. Los eventos de control y terminación no se descartan; la UI puede agrupar renderizados y recibir snapshots. Evitar que un suscriptor lento pierda el resultado por depender de un `broadcast` sin recuperación.
 
@@ -219,7 +219,7 @@ Las fases 1 a 3 están completas en `main`. La fase 4 está en curso. No crear s
 
 - [x] Mover el indicador «Respondiendo» del encabezado al pie del chat, junto a la salida más reciente y encima del campo de escritura. Mantenerlo visible mientras el turno esté activo sin forzar el scroll si se está leyendo el historial.
 - [x] Destacar en negrita la última respuesta de cada turno completado con éxito. Los avances y las herramientas conservan su estilo durante y después del turno.
-- [ ] Permitir que `Enter` durante un turno activo agregue el mensaje a una cola de la TUI por sesión. Mostrar cuántos mensajes quedan pendientes. Al liberarse esa sesión, enviar los mensajes en orden como un único lote en el siguiente turno. Mantener el control `busy` del controlador para impedir turnos simultáneos. Definir qué hacer con el lote ante cancelación, error o cierre.
+- [x] Agrupar los mensajes pendientes de cada sesión en un único turno tras completar el anterior con éxito. Mostrar el contador, respetar el límite de 64 KiB y conservar `busy` en el controlador. Recuperar la cola al pedir cancelación, ante un error o al intentar salir. Separar los borradores que excedan el límite y confirmar el descarte con `y`.
 #### 4A. Configuración global
 
 - [ ] Leer `~/.config/orch/config.toml` para elegir proveedor y modelo predeterminados, rutas de ejecutables, timeout de inactividad y políticas de permisos verificadas.

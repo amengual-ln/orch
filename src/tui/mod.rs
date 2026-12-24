@@ -28,7 +28,8 @@ use crossterm::{
 use orch::{
     agy::Agy,
     codex::Codex,
-    session::{CommandError, Provider, Runner, Session, Sessions, Status},
+    events::AgentEvent,
+    session::{CommandError, MAX_PROMPT_BYTES, Provider, Runner, Session, Sessions, Status},
 };
 use ratatui::{
     Terminal,
@@ -175,6 +176,8 @@ struct Conversation {
     model: model::Model,
     draft: draft::Draft,
     pending: Option<Submission>,
+    queued: String,
+    queued_count: usize,
     notice: String,
     shown_permission: Option<orch::session::Permission>,
     permission_scroll: u16,
@@ -197,6 +200,8 @@ impl Conversation {
             model: model::Model::default(),
             draft: draft::Draft::default(),
             pending: None,
+            queued: String::new(),
+            queued_count: 0,
             notice: String::new(),
             shown_permission: None,
             permission_scroll: 0,
@@ -234,26 +239,79 @@ impl Conversation {
                 Ok(Err(error)) => error.to_string(),
                 Err(error) => error.to_string(),
             };
+            self.restore_queue();
             self.draft.restore(prompt, cursor);
             return true;
         }
         updated || model_updated
     }
 
-    fn submit(&mut self) {
-        if self.pending.is_some() || self.draft.text.trim().is_empty() {
-            return;
+    fn dispatch_queue(&mut self) -> bool {
+        if self.pending.is_none() && self.queued_count > 0 {
+            let (status, completed) = self.session.inspect(|state| {
+                (
+                    state.status,
+                    matches!(
+                        state.history.last().and_then(|turn| turn.events.last()),
+                        Some(AgentEvent::TurnCompleted { .. })
+                    ),
+                )
+            });
+            if !matches!(status, Status::Running | Status::Cancelling) {
+                if status == Status::Idle && completed {
+                    let prompt = self.take_queue();
+                    let cursor = prompt.len();
+                    self.start(prompt, cursor);
+                } else {
+                    self.restore_queue();
+                    self.notice = "Mensajes pendientes devueltos al borrador".into();
+                }
+                return true;
+            }
         }
-        if self
-            .session
-            .inspect(|state| matches!(state.status, Status::Running | Status::Cancelling))
-        {
-            self.notice = CommandError::Busy.to_string();
+        false
+    }
+
+    fn take_queue(&mut self) -> String {
+        self.queued_count = 0;
+        std::mem::take(&mut self.queued)
+    }
+
+    fn restore_queue(&mut self) {
+        if self.queued_count > 0 {
+            let prompt = self.take_queue();
+            let cursor = prompt.len();
+            self.draft.restore(prompt, cursor);
+        }
+    }
+
+    fn submit(&mut self) {
+        if self.draft.text.trim().is_empty() {
             return;
         }
         self.notice.clear();
-        let session = self.session.clone();
+        if self.pending.is_some()
+            || self.queued_count > 0
+            || self
+                .session
+                .inspect(|state| matches!(state.status, Status::Running | Status::Cancelling))
+        {
+            let separator = if self.queued_count == 0 { "" } else { "\n\n" };
+            if self.queued.len() + separator.len() + self.draft.text.len() > MAX_PROMPT_BYTES {
+                self.notice = "El lote supera 64 KiB. El mensaje sigue en el borrador.".into();
+                return;
+            }
+            self.queued.push_str(separator);
+            self.queued.push_str(&self.draft.take().0);
+            self.queued_count += 1;
+            return;
+        }
         let (prompt, cursor) = self.draft.take();
+        self.start(prompt, cursor);
+    }
+
+    fn start(&mut self, prompt: String, cursor: usize) {
+        let session = self.session.clone();
         let sent = prompt.clone();
         self.pending = Some(Submission {
             prompt,
@@ -262,7 +320,9 @@ impl Conversation {
         });
     }
 
-    fn cancel(&self) {
+    fn cancel(&mut self) {
+        // A successful provider exit can win the race with cancellation.
+        self.restore_queue();
         if self.session.inspect(|s| s.status) == Status::Running {
             let session = self.session.clone();
             tokio::spawn(async move {
@@ -295,7 +355,9 @@ struct App {
     spinner: usize,
     create: Option<Create>,
     deletion: Option<Deletion>,
-    deletion_notice: Option<String>,
+    global_notice: Option<String>,
+    quit: Option<bool>,
+    quit_visible: bool,
 }
 
 impl App {
@@ -337,29 +399,24 @@ impl App {
                 view.model.shutdown();
                 self.sessions.forget_closed(view.session.id());
                 self.selected = self.selected.min(self.views.len().saturating_sub(1));
-                self.deletion_notice =
+                self.global_notice =
                     Some(notice.unwrap_or_else(|| "Sesión eliminada de Orch.".into()));
             }
             Err(error) => {
-                self.deletion_notice = Some(format!("No se pudo eliminar la sesión: {error}"));
+                self.global_notice = Some(format!("No se pudo eliminar la sesión: {error}"));
             }
         }
         true
     }
 
-    async fn handle(&mut self, input: Event) -> bool {
+    async fn handle(&mut self, input: Event) {
         let key = match &input {
             Event::Key(key) if key.kind != KeyEventKind::Release => Some(*key),
             Event::Paste(_) => None,
-            _ => return true,
+            _ => return,
         };
 
-        if key
-            .is_some_and(|key| key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::ALT)
-        {
-            return false;
-        }
-        self.deletion_notice = None;
+        self.global_notice = None;
         if self.deletion.is_some() {
             if matches!(self.deletion, Some(Deletion::Confirm)) {
                 match key {
@@ -373,14 +430,14 @@ impl App {
                         Ok(response) => self.deletion = Some(Deletion::Pending(response)),
                         Err(error) => {
                             self.deletion = None;
-                            self.deletion_notice =
+                            self.global_notice =
                                 Some(format!("No se pudo eliminar la sesión: {error}"));
                         }
                     },
                     _ => {}
                 }
             }
-            return true;
+            return;
         }
         if let Some(create) = &mut self.create {
             match key.map(|key| key.code) {
@@ -412,7 +469,7 @@ impl App {
                     }
                 }
             }
-            return true;
+            return;
         }
         if key.is_some_and(|key| control(key, 'n'))
             && self
@@ -424,14 +481,15 @@ impl App {
                 active.selection.clear();
             }
             self.create = Some(Create::new(&self.options.cwd));
-            return true;
+            return;
         }
         let Some(active) = self.views.get_mut(self.selected) else {
-            return true;
+            return;
         };
         match key {
             Some(key) if control(key, 'd') && key.kind == KeyEventKind::Press => {
-                if active.pending.is_some()
+                if active.queued_count > 0
+                    || active.pending.is_some()
                     || active
                         .session
                         .inspect(|s| matches!(s.status, Status::Running | Status::Cancelling))
@@ -502,7 +560,6 @@ impl App {
             }
             _ => active.draft.handle(input),
         }
-        true
     }
 }
 
@@ -536,7 +593,9 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
         spinner: 0,
         create: None,
         deletion: None,
-        deletion_notice: None,
+        global_notice: None,
+        quit: None,
+        quit_visible: false,
     };
     let mut ticks = time::interval(Duration::from_millis(40));
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -558,29 +617,68 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
                     break;
                 }
                 let input = event::read()?;
+                if let Some(interrupted) = app.quit {
+                    if let Event::Key(key) = input
+                        && key.kind == KeyEventKind::Press
+                    {
+                        if key.code == KeyCode::Esc {
+                            app.quit = None;
+                            app.quit_visible = false;
+                        } else if app.quit_visible
+                            && key.code == KeyCode::Char('y')
+                            && key.modifiers.is_empty()
+                        {
+                            return Ok(interrupted);
+                        }
+                    }
+                    dirty = true;
+                    continue;
+                }
                 if let Event::Mouse(mouse) = input {
                     let (changed, copy) = app.mouse(mouse);
                     dirty |= changed;
                     if let Some(text) = copy {
-                        execute!(terminal.backend_mut(), CopyToClipboard::to_clipboard_from(text))?;
+                        execute!(
+                            terminal.backend_mut(),
+                            CopyToClipboard::to_clipboard_from(text)
+                        )?;
                     }
                     continue;
                 }
                 dirty = true;
-                if matches!(&input, Event::Key(key) if key.kind != KeyEventKind::Release && control(*key, 'c')) {
-                    return Ok(true);
+                if let Event::Key(key) = &input
+                    && key.kind != KeyEventKind::Release
+                    && (control(*key, 'c')
+                        || (key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::ALT))
+                {
+                    if app.views.iter().any(|view| {
+                        view.queued_count > 0 || view.pending.is_some() || view.draft.has_more()
+                    }) {
+                        for view in &mut app.views {
+                            view.restore_queue();
+                        }
+                        app.quit = Some(control(*key, 'c'));
+                        break;
+                    }
+                    return Ok(control(*key, 'c'));
                 }
-                if !app.handle(input).await {
-                    return Ok(false);
-                }
+                app.handle(input).await;
+            }
+            // Process Esc and quit before handing a batch to the controller.
+            for view in &mut app.views {
+                dirty |= view.dispatch_queue();
             }
             let cwd = app.views.get(app.selected).map(|view| view.session.cwd());
             dirty |= app.git.refresh(cwd).await;
-            let spinner = (started.elapsed().as_millis() / 120 % view::SPINNER.len() as u128) as usize;
+            let spinner =
+                (started.elapsed().as_millis() / 120 % view::SPINNER.len() as u128) as usize;
             if app.spinner != spinner {
                 app.spinner = spinner;
                 dirty |= app.create.is_none()
-                    && app.views.get(app.selected).is_some_and(Conversation::is_waiting);
+                    && app
+                        .views
+                        .get(app.selected)
+                        .is_some_and(Conversation::is_waiting);
             }
             if dirty {
                 terminal.draw(|frame| view::draw(&mut app, frame))?;
@@ -597,4 +695,60 @@ pub async fn run(options: Options, mut signal: watch::Receiver<bool>) -> Result<
     }
     shutdown?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn escape_withdraws_follow_up_even_if_provider_already_succeeded() -> Result<()> {
+        let cwd = tempfile::tempdir()?;
+        let executable = cwd.path().join("provider");
+        std::fs::write(
+            &executable,
+            concat!(
+                "#!/usr/bin/env python3\n",
+                include_str!("../../tests/support/tui_provider.py")
+            ),
+        )?;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
+        let mut sessions = Sessions::default();
+        let session = sessions.create(
+            "late-cancel",
+            Runner::Codex(orch::codex::Codex {
+                executable,
+                cwd: cwd.path().into(),
+                timeout: Duration::from_secs(5),
+                model: None,
+            }),
+        )?;
+        let mut view = Conversation::new(session);
+        view.start("first".into(), 5);
+        view.draft.restore("next".into(), 4);
+        view.submit();
+        assert_eq!(view.queued_count, 1);
+
+        // Hold back dispatch to reproduce completion between redraw and Esc.
+        time::timeout(Duration::from_secs(8), async {
+            loop {
+                view.refresh().await;
+                if view.pending.is_none() && view.session.inspect(|s| s.status != Status::Running) {
+                    break;
+                }
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(view.session.inspect(|s| matches!(
+            s.history.last().and_then(|turn| turn.events.last()),
+            Some(AgentEvent::TurnCompleted { .. })
+        )));
+        view.cancel();
+        assert!(!view.dispatch_queue());
+        assert_eq!(view.draft.text, "next");
+        assert!(view.pending.is_none());
+        sessions.shutdown().await
+    }
 }

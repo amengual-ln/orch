@@ -27,7 +27,7 @@ use crate::{
 };
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_PROMPT_BYTES: usize = 64 * 1024;
+pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_TURN_EVENTS_BYTES: usize = 8 * 1024 * 1024;
 // The runners' largest terminal payload is Codex's 4 MiB result plus separators.

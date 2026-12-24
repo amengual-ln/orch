@@ -265,7 +265,7 @@ def flow(binary, root):
         active_codex = requests(codex, 2, term)[1]
         assert "tui-codex" in active_codex["args"]
 
-        term.expect(term.send(b"keep draft\r"), "session is busy", "Respondiendo", "PgDn bajar")
+        term.expect(term.send(b"keep draft\r"), "En cola: 1", "Respondiendo", "PgDn bajar")
         assert "LINE-49" not in term.screen.text()
         term.send(b"\x1b[6~" * 12)
         term.expect(term.send(b"\x1b"), "Turno cancelado")
@@ -327,6 +327,77 @@ def flow(binary, root):
         stopped(closing["pid"])
         assert b"shutdown signal monitor ready" not in term.output
     assert (root / ".orch" / "orch.log").exists()
+
+
+def message_queue(binary, root):
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\t\tprimera\r"), "primera", "Mensaje")
+        term.expect(term.send(b"wait\runo\rdos\x0atres\rborrador"), "En cola: 2", "borrador")
+        assert [r["prompt"] for r in requests(root, 1, term)] == ["wait"]
+        term.expect(term.send(b"\x0e\t\tsegunda\r"), "segunda", "Mensaje")
+        assert "En cola" not in term.screen.text()
+        (root / "continue").touch()
+        batch = requests(root, 2, term)[1]
+        assert batch["prompt"] == "uno\n\ndos\ntres", batch
+        assert "tui-codex" in batch["args"]
+        term.expect(term.send(b"\x1b[1;3A"), "Lista · reanuda", "borrador", "tres")
+        assert "En cola" not in term.screen.text()
+        (root / "continue").unlink()
+
+        term.expect(term.send(b"\x15wait-fail\rpendiente\rnuevo"), "En cola: 1", "nuevo")
+        (root / "continue").touch()
+        term.expect(0, "devueltos al borrador", "pendiente", "nuevo")
+        (root / "continue").unlink()
+        assert [r["prompt"] for r in requests(root, 3, term)] == ["wait", "uno\n\ndos\ntres", "wait-fail"]
+        term.send(b"\r")
+        assert requests(root, 4, term)[3]["prompt"] == "pendiente\nnuevo"
+        term.expect(0, "Lista · reanuda")
+
+        term.expect(term.send(b"wait\rsin enviar\r"), "En cola: 1")
+        closing = requests(root, 5, term)[4]
+        mark = term.send(b"\x1b[200~" + b"x" * (64 * 1024 - 10) + b"\x1b[201~\r")
+        term.expect(mark, "El lote supera 64 KiB", "En cola: 1", "xxxxxxxx")
+        term.send(b"\x15")
+        term.resize(40, 13)
+        term.expect(term.send(b"\x1bq\x1bq"), "¿Descartar borradores y salir?", "y Salir", "Esc Volver")
+        term.expect(term.send(b"\x1b"), "sin enviar")
+        assert "En cola" not in term.screen.text()
+        term.expect(term.send(b"\r"), "En cola: 1")
+        term.expect(term.send(b"\x1bq"), "¿Descartar borradores y salir?")
+        term.send(b"y")
+        term.finish(0)
+        stopped(closing["pid"])
+        assert len((root / "requests").read_text().splitlines()) == 5
+
+
+def queue_width(binary, root):
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\r"), "Mensaje")
+        term.expect(term.send(b"wait\r\x1bq"), "¿Descartar borradores y salir?")
+        term.expect(term.send(b"\x1b"), "Respondiendo")
+        term.expect(term.send(b"x\r" * 12), "En cola: 12")
+        term.expect(term.resize(22, 14), "En cola: 12", "Respondiendo")
+        term.expect(term.send(b"\x1b"), "Turno cancelado")
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def queue_permission(binary, root):
+    args = fake_provider(root)
+    (root / "nota.txt").touch()
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        term.expect(term.send(b"permiso no\rpendiente\r"), "Permiso de agy", "En cola: 1")
+        term.expect(term.resize(40, 10), "En cola: 1", "n Denegar", "PgUp/PgDn ver detalles")
+        term.send(b"\x1b")
+        term.expect(term.resize(100, 24), "Turno cancelado", "pendiente")
+        term.send(b"\x1bq")
+        term.finish(0)
 
 
 def progress(binary, root):
@@ -434,7 +505,7 @@ def select_history(binary, root):
         term.expect(0, "Ctrl+n")
         term.expect(term.send(b"\x0e"), "Nueva sesión")
         term.expect(term.send(b"\r"), "Mensaje")
-        term.expect(term.send(b"long\r"), "LINE-49")
+        term.expect(term.send(b"long\r"), "LINE-49", "Lista · reanuda")
         rows = term.screen.text().splitlines()
         row = next(i for i, line in enumerate(rows, 1) if "LINE-48" in line)
         col = rows[row - 1].index("LINE-48") + 1
