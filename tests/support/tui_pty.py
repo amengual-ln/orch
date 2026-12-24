@@ -360,12 +360,42 @@ def message_queue(binary, root):
         mark = term.send(b"\x1b[200~" + b"x" * (64 * 1024 - 10) + b"\x1b[201~\r")
         term.expect(mark, "El lote supera 64 KiB", "En cola: 1", "xxxxxxxx")
         term.send(b"\x15")
-        term.expect(term.send(b"\x1bq"), "Colas devueltas", "sin enviar")
+        term.resize(40, 13)
+        term.expect(term.send(b"\x1bq\x1bq"), "¿Descartar borradores y salir?", "y Salir", "Esc Volver")
+        term.expect(term.send(b"\x1b"), "sin enviar")
         assert "En cola" not in term.screen.text()
-        term.send(b"\x1bq")
+        term.expect(term.send(b"\r"), "En cola: 1")
+        term.expect(term.send(b"\x1bq"), "¿Descartar borradores y salir?")
+        term.send(b"y")
         term.finish(0)
         stopped(closing["pid"])
         assert len((root / "requests").read_text().splitlines()) == 5
+
+
+def queue_width(binary, root):
+    args = fake_provider(root)
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\r"), "Mensaje")
+        term.expect(term.send(b"wait\r" + b"x\r" * 12), "En cola: 12")
+        term.expect(term.resize(22, 14), "En cola: 12", "Respondiendo")
+        term.expect(term.send(b"\x1b"), "Turno cancelado")
+        term.send(b"\x1bq")
+        term.finish(0)
+
+
+def queue_permission(binary, root):
+    args = fake_provider(root)
+    (root / "nota.txt").touch()
+    with Terminal(binary, root, args) as term:
+        term.expect(0, "Ctrl+n")
+        term.expect(term.send(b"\x0e\x1b[C\r"), "agy", "Mensaje")
+        term.expect(term.send(b"permiso no\rpendiente\r"), "Permiso de agy", "En cola: 1")
+        term.expect(term.resize(40, 10), "En cola: 1", "n Denegar", "PgUp/PgDn ver detalles")
+        term.send(b"\x1b")
+        term.expect(term.resize(100, 24), "Turno cancelado", "pendiente")
+        term.send(b"\x1bq")
+        term.finish(0)
 
 
 def progress(binary, root):

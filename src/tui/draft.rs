@@ -194,3 +194,19 @@ pub(super) fn edit(value: &mut String, cursor: &mut usize, event: Event, multili
         *cursor += inserted.len();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_restore_preserves_both_prompts_in_order() {
+        let mut draft = Draft::default();
+        draft.restore("x".into(), 1);
+        let full = "é".repeat(orch::session::MAX_PROMPT_BYTES / 2);
+        draft.restore(full.clone(), full.len());
+        assert_eq!(draft.text.len(), full.len());
+        assert_eq!(draft.take(), (full, orch::session::MAX_PROMPT_BYTES));
+        assert_eq!(draft.take(), ("x".into(), 1));
+    }
+}
